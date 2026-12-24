@@ -169,15 +169,18 @@ export function HowItWorksShowcase({
   steps,
   onStepAction,
 }: HowItWorksShowcaseProps) {
-  const prefersReduced = useReducedMotion();
+  const rawPrefersReduced = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
 
   useEffect(() => {
+    setHasMounted(true);
     const checkMobile = () => setIsMobile(window.innerWidth < 1024);
     checkMobile();
     window.addEventListener("resize", checkMobile);
     return () => window.removeEventListener("resize", checkMobile);
   }, []);
+  const prefersReduced = hasMounted && Boolean(rawPrefersReduced);
   const sectionRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 

@@ -1,7 +1,16 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { motion, useReducedMotion, type HTMLMotionProps } from "framer-motion";
+
+function useHydratedReducedMotion(): boolean {
+  const prefersReduced = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  return hasMounted && Boolean(prefersReduced);
+}
 
 interface FadeInProps extends HTMLMotionProps<"div"> {
   delay?: number;
@@ -17,7 +26,7 @@ export function FadeIn({
   className,
   ...props
 }: FadeInProps) {
-  const prefersReduced = useReducedMotion();
+  const prefersReduced = useHydratedReducedMotion();
 
   if (prefersReduced) {
     return <div className={className}>{children as React.ReactNode}</div>;
@@ -47,7 +56,7 @@ export function StaggerContainer({
   className,
   ...props
 }: StaggerContainerProps) {
-  const prefersReduced = useReducedMotion();
+  const prefersReduced = useHydratedReducedMotion();
 
   if (prefersReduced) {
     return <div className={className}>{children as React.ReactNode}</div>;
@@ -79,7 +88,7 @@ export function StaggerItem({
   className,
   ...props
 }: HTMLMotionProps<"div">) {
-  const prefersReduced = useReducedMotion();
+  const prefersReduced = useHydratedReducedMotion();
 
   if (prefersReduced) {
     return <div className={className}>{children as React.ReactNode}</div>;

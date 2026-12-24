@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   Check,
@@ -39,7 +39,12 @@ const WITH_POINTS = [
 ];
 
 export function WhyJob360Section() {
-  const prefersReduced = useReducedMotion();
+  const rawPrefersReduced = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReduced = hasMounted && Boolean(rawPrefersReduced);
 
   return (
     <section

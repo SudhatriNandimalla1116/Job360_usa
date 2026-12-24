@@ -6,19 +6,133 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.logging import logger
 from app.modules.auth.models import User
-from app.modules.jobs.aggregators import collect_all_india_jobs, is_india_job, strip_html
+from app.modules.jobs.aggregators import (
+    collect_all_india_jobs,
+    collect_all_usa_jobs,
+    is_india_job,
+    is_usa_job,
+    strip_html,
+)
+
+
+def normalize_country(country: Optional[str], india_only: bool = True) -> str:
+    """Normalize country filter parameter into 'in', 'us', or 'all'."""
+    raw = (country or "").strip().lower()
+    if raw in ("us", "usa", "united states", "united_states", "united-states"):
+        return "us"
+    if raw in ("in", "ind", "india"):
+        return "in"
+    if raw in ("all", "global", "any"):
+        return "all"
+    return "in" if india_only else "all"
+
+
+def matches_country(country_code: str, location: str, title: str = "", description: str = "") -> bool:
+    """Check whether a job matches the requested country scope."""
+    if country_code == "in":
+        return is_india_job(location, title, description)
+    if country_code == "us":
+        return is_usa_job(location, title=title, description=description)
+    return True
+
+
+_DIRECT_ATS_FEED_NAMES = frozenset(
+    {"greenhouse ats", "lever ats", "ashby ats", "workday ats", "company career portal"}
+)
+
+
+def matches_source_filter(
+    source_filter: str,
+    source_name: str,
+    source_url: str,
+    country_code: str,
+) -> bool:
+    """Match portal/source filter accurately, grouping all JSearch publishers under 'jsearch' for USA."""
+    src_low = (source_filter or "").strip().lower()
+    if not src_low:
+        return True
+
+    name_low = (source_name or "").strip().lower()
+    url_low = (source_url or "").strip().lower()
+
+    if country_code == "us":
+        is_jooble = "jooble.org" in url_low or "jooble" in name_low
+        is_adzuna_usa = name_low == "adzuna usa" or "adzuna.com/land/ad/" in url_low
+        is_usajobs = name_low == "usajobs" or "usajobs.gov" in url_low
+        is_sulekha = "sulekha" in name_low or "sulekha.com" in url_low
+        is_smartrecruiters = name_low == "smartrecruiters" or "smartrecruiters.com" in url_low
+        if src_low in ("jooble", "jooble usa"):
+            return is_jooble
+        if src_low in ("adzuna", "adzuna usa"):
+            return is_adzuna_usa
+        if src_low in ("usajobs", "usa jobs", "usajobs.gov"):
+            return is_usajobs
+        if src_low in ("sulekha", "sulekha jobs", "localjobs.sulekha.com"):
+            return is_sulekha
+        if src_low in ("smartrecruiters", "smart recruiters"):
+            return is_smartrecruiters
+        if src_low == "jsearch":
+            return "jsearch" in name_low or (
+                not is_jooble
+                and not is_adzuna_usa
+                and not is_usajobs
+                and not is_sulekha
+                and not is_smartrecruiters
+                and name_low not in _DIRECT_ATS_FEED_NAMES
+            )
+        # Keep direct ATS filters strictly mutually exclusive from JSearch publisher domains
+        if src_low in ("greenhouse", "greenhouse ats"):
+            return name_low == "greenhouse ats"
+        if src_low in ("ashby", "ashby ats"):
+            return name_low == "ashby ats"
+        if src_low in ("lever", "lever ats"):
+            return name_low == "lever ats"
+        if src_low in ("workday", "workday ats"):
+            return name_low == "workday ats"
+
+    return src_low in name_low
 from app.modules.jobs.models import Company, Job, JobSource, SavedJob
-from app.modules.matching.service import MatchingService, compute_job_scores
+from app.modules.matching.service import MatchingService, build_candidate_match_context, compute_job_scores
 
 
 def make_dedup_hash(company: str, title: str, location: str) -> str:
     raw = f"{company.strip().lower()}|{title.strip().lower()}|{location.strip().lower()}"
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+def make_canonical_dedup_key(company: str, title: str, location: str) -> str:
+    """Normalize company/title/location to catch cross-provider duplicates (Adzuna/Jooble/JSearch)."""
+    def _clean(val: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", (val or "").lower()).strip()
+
+    loc_norm = re.sub(r",?\s*(united states|u\.?s\.?a?\.?)\s*$", "", (location or "").strip(), flags=re.IGNORECASE)
+    return f"{_clean(company)}|{_clean(title)}|{_clean(loc_norm)}"
+
+
+def _normalize_dedup_url(url: str) -> str:
+    raw = (url or "").strip().lower()
+    if not raw:
+        return ""
+    base, sep, query = raw.partition("?")
+    base = base.rstrip("/")
+    if base in ("", "https://www.adzuna.com", "https://www.adzuna.in", "https://jooble.org"):
+        return ""
+    # Preserve identifying query params (e.g., Greenhouse gh_jid, Indeed jk) so distinct jobs never collide
+    if sep and query:
+        keep_keys = ("gh_jid", "jk", "jobid", "job_id", "requisitionid", "ashby_jid", "id")
+        kept = [
+            p for p in query.split("&")
+            if "=" in p and p.split("=", 1)[0].strip() in keep_keys
+        ]
+        if kept:
+            return f"{base}?{'&'.join(sorted(kept))}"
+    return base
 
 
 ROLE_KEYWORDS_MAP: Dict[str, Tuple[str, ...]] = {
@@ -483,12 +597,20 @@ async def _get_or_create_company(db: AsyncSession, name: str, domain: str = "", 
     return company
 
 
-async def _get_or_create_source(db: AsyncSession, source_name: str, source_type: str = "API") -> JobSource:
+async def _get_or_create_source(
+    db: AsyncSession,
+    source_name: str,
+    source_type: str = "API",
+    base_url: Optional[str] = None,
+) -> JobSource:
     res = await db.execute(select(JobSource).where(JobSource.source_name == source_name))
     source = res.scalar_one_or_none()
     if not source:
-        source = JobSource(source_name=source_name, source_type=source_type, is_active=True)
+        source = JobSource(source_name=source_name, source_type=source_type, base_url=base_url, is_active=True)
         db.add(source)
+        await db.flush()
+    elif base_url and not source.base_url:
+        source.base_url = base_url
         await db.flush()
     return source
 
@@ -496,7 +618,7 @@ async def _get_or_create_source(db: AsyncSession, source_name: str, source_type:
 _RECENT_SYNC_CACHE: Dict[str, datetime] = {}
 _SYNC_COOLDOWN = timedelta(minutes=15)
 _LAST_EXPIRY_RUN: Optional[datetime] = None
-_MAX_CANDIDATE_SCAN = 300
+_MAX_CANDIDATE_SCAN = 100000
 
 
 class JobService:
@@ -510,10 +632,15 @@ class JobService:
             update(Job)
             .where(
                 Job.status == "ACTIVE",
+                Job.posted_at.is_not(None),
                 Job.posted_at < cutoff,
                 or_(Job.synced_at.is_(None), Job.synced_at < cutoff),
             )
-            .values(status="CLOSED")
+            .values(
+                status="CLOSED",
+                availability_status="EXPIRED",
+                closure_reason=f"stale_gt_{days}d",
+            )
         )
         closed = int(res.rowcount or 0)
         if closed > 0:
@@ -521,9 +648,10 @@ class JobService:
         return closed
 
     @staticmethod
-    async def _maybe_sync_on_demand(db: AsyncSession, sync_query: str) -> int:
+    async def _maybe_sync_on_demand(db: AsyncSession, sync_query: str, country: str = "in") -> int:
         """Run a throttled live fetch for a rare/new role or search query (15-min cooldown)."""
-        key = (sync_query or "software engineer").strip().lower()
+        country_code = normalize_country(country, india_only=True)
+        key = f"{country_code}:{(sync_query or 'software engineer').strip().lower()}"
         now = datetime.utcnow()
         last = _RECENT_SYNC_CACHE.get(key)
         if last and (now - last) < _SYNC_COOLDOWN:
@@ -531,7 +659,7 @@ class JobService:
         if len(_RECENT_SYNC_CACHE) >= 100:
             _RECENT_SYNC_CACHE.clear()
         _RECENT_SYNC_CACHE[key] = now
-        return await JobService.sync_external_sources(db, query=sync_query)
+        return await JobService.sync_external_sources(db, query=sync_query, country=country_code)
 
     @staticmethod
     async def ensure_seed_jobs(db: AsyncSession) -> None:
@@ -579,12 +707,118 @@ class JobService:
             await db.commit()
 
     @staticmethod
+    async def persist_job_items(
+        db: AsyncSession,
+        items_to_insert: List[Dict[str, Any]],
+        country_code: str = "us",
+        stats: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """Validate, deduplicate across existing providers, and insert job records."""
+        # Pre-load existing dedup hashes, canonical keys, and URLs for cross-provider deduplication
+        existing_rows = (
+            await db.execute(
+                select(
+                    Job.deduplication_hash,
+                    Job.company_name,
+                    Job.title,
+                    Job.location,
+                    Job.source_url,
+                )
+            )
+        ).all()
+        seen_hashes: set[str] = set()
+        seen_canonical: set[str] = set()
+        seen_urls: set[str] = set()
+        for d_h, comp, tit, loc, s_url in existing_rows:
+            if d_h:
+                seen_hashes.add(d_h)
+            if comp or tit:
+                seen_canonical.add(make_canonical_dedup_key(comp or "", tit or "", loc or ""))
+            norm_url = _normalize_dedup_url(s_url or "")
+            if norm_url:
+                seen_urls.add(norm_url)
+
+        inserted = 0
+        duplicates_skipped = 0
+        country_skipped = 0
+        default_url = "https://www.adzuna.com" if country_code == "us" else "https://www.adzuna.in"
+
+        for item in items_to_insert:
+            loc = (item.get("location") or "").strip()
+            title = (item.get("title") or "").strip()
+            desc = (item.get("description") or "").strip()
+            comp_name = (item.get("company") or "Company").strip()
+            if not title:
+                continue
+            if not matches_country(country_code, loc, title, desc):
+                country_skipped += 1
+                continue
+
+            d_hash = make_dedup_hash(comp_name, title, loc)
+            canon_key = make_canonical_dedup_key(comp_name, title, loc)
+            norm_url = _normalize_dedup_url(item.get("source_url") or "")
+
+            if d_hash in seen_hashes or canon_key in seen_canonical or (norm_url and norm_url in seen_urls):
+                duplicates_skipped += 1
+                continue
+
+            seen_hashes.add(d_hash)
+            seen_canonical.add(canon_key)
+            if norm_url:
+                seen_urls.add(norm_url)
+
+            company = await _get_or_create_company(db, comp_name[:255], item.get("domain", ""))
+            source = await _get_or_create_source(
+                db,
+                (item.get("source_name") or "API")[:100],
+                item.get("source_type", "API"),
+                base_url=item.get("source_base_url") or None,
+            )
+            db.add(
+                Job(
+                    company_id=company.company_id,
+                    source_id=source.source_id,
+                    title=title[:255],
+                    company_name=comp_name[:255],
+                    description=desc or title,
+                    location=loc[:255],
+                    is_remote=bool(item.get("is_remote")),
+                    min_yoe=2,
+                    salary_min=item.get("salary_min"),
+                    salary_max=item.get("salary_max"),
+                    source_url=(item.get("source_url") or default_url)[:1000],
+                    source_platform=(item.get("source_name") or "API")[:100],
+                    deduplication_hash=d_hash,
+                    status="ACTIVE",
+                    posted_at=item.get("posted_at") or datetime.utcnow(),
+                    synced_at=datetime.utcnow(),
+                )
+            )
+            inserted += 1
+
+        if inserted:
+            await db.commit()
+        if stats is not None:
+            stats["inserted"] = stats.get("inserted", 0) + inserted
+            stats["duplicates_skipped"] = stats.get("duplicates_skipped", 0) + duplicates_skipped
+            stats["country_skipped"] = stats.get("country_skipped", 0) + country_skipped
+        logger.info(
+            f"persist_job_items ({country_code}) | candidates={len(items_to_insert)} "
+            f"inserted={inserted} duplicates_skipped={duplicates_skipped} country_skipped={country_skipped}"
+        )
+        return inserted
+
+    @staticmethod
     async def sync_external_sources(
         db: AsyncSession,
         query: str = "Software Engineer",
         extra_queries: Optional[List[str]] = None,
+        country: str = "in",
+        max_pages: int = 2,
+        max_queries: int = 3,
     ) -> int:
-        """Fetch live India-only jobs across Greenhouse, Lever, JSearch, Adzuna India, and Jooble."""
+        """Fetch live jobs for India ('in'), USA ('us'), or both ('all') across configured APIs."""
+        country_code = normalize_country(country, india_only=True)
         jsearch_key = (settings.JSEARCH_RAPIDAPI_KEY or os.getenv("JSEARCH_RAPIDAPI_KEY", "")).strip()
         adzuna_id = (settings.ADZUNA_APP_ID or os.getenv("ADZUNA_APP_ID", "")).strip()
         adzuna_key = (settings.ADZUNA_APP_KEY or os.getenv("ADZUNA_APP_KEY", "")).strip()
@@ -599,62 +833,30 @@ class JobService:
             queries_to_run = ["Software Engineer"]
 
         items_to_insert: List[Dict[str, Any]] = []
-        for idx, q in enumerate(queries_to_run[:3]):
-            batch = await collect_all_india_jobs(
-                query=q,
-                jsearch_key=jsearch_key,
-                adzuna_app_id=adzuna_id,
-                adzuna_app_key=adzuna_key,
-                jooble_key=jooble_key,
-            )
-            items_to_insert.extend(batch)
+        for idx, q in enumerate(queries_to_run[: max(1, max_queries)]):
+            if country_code in ("in", "all"):
+                batch_in = await collect_all_india_jobs(
+                    query=q,
+                    jsearch_key=jsearch_key,
+                    adzuna_app_id=adzuna_id,
+                    adzuna_app_key=adzuna_key,
+                    jooble_key=jooble_key,
+                )
+                items_to_insert.extend(batch_in)
+            if country_code in ("us", "all"):
+                batch_us = await collect_all_usa_jobs(
+                    query=q,
+                    adzuna_app_id=adzuna_id,
+                    adzuna_app_key=adzuna_key,
+                    jooble_key=jooble_key,
+                    jsearch_key=jsearch_key,
+                    max_pages=max_pages,
+                )
+                items_to_insert.extend(batch_us)
             if idx == 0 and not (jsearch_key or adzuna_id or jooble_key):
                 break
 
-        inserted = 0
-        seen_hashes: set[str] = set()
-        for item in items_to_insert:
-            loc = item.get("location") or ""
-            title = item.get("title") or ""
-            desc = item.get("description") or ""
-            if not is_india_job(loc, title, desc):
-                continue
-
-            d_hash = make_dedup_hash(item["company"], title, loc)
-            if d_hash in seen_hashes:
-                continue
-            dup = await db.execute(select(Job).where(Job.deduplication_hash == d_hash))
-            if dup.scalar_one_or_none():
-                seen_hashes.add(d_hash)
-                continue
-            seen_hashes.add(d_hash)
-
-            company = await _get_or_create_company(db, item["company"], item.get("domain", ""))
-            source = await _get_or_create_source(db, item["source_name"], item.get("source_type", "API"))
-            db.add(
-                Job(
-                    company_id=company.company_id,
-                    source_id=source.source_id,
-                    title=title[:255],
-                    company_name=item["company"][:255],
-                    description=desc or title,
-                    location=loc[:255],
-                    is_remote=bool(item.get("is_remote")),
-                    min_yoe=2,
-                    salary_min=item.get("salary_min"),
-                    salary_max=item.get("salary_max"),
-                    source_url=item["source_url"][:1000],
-                    source_platform=item["source_name"][:100],
-                    deduplication_hash=d_hash,
-                    status="ACTIVE",
-                    posted_at=item.get("posted_at") or datetime.utcnow(),
-                    synced_at=datetime.utcnow(),
-                )
-            )
-            inserted += 1
-
-        if inserted:
-            await db.commit()
+        inserted = await JobService.persist_job_items(db, items_to_insert, country_code=country_code)
         await JobService.expire_stale_jobs(db, days=90)
         return inserted
 
@@ -671,6 +873,8 @@ class JobService:
         query: Optional[str] = None,
         source_filter: Optional[str] = None,
         user_id: Optional[Any] = None,
+        country: str = "in",
+        active_only: bool = True,
     ):
         stmt = (
             select(Job, Company, JobSource)
@@ -678,10 +882,36 @@ class JobService:
             .outerjoin(JobSource, Job.source_id == JobSource.source_id)
             .where(Job.status == "ACTIVE")
         )
+        if active_only and country == "us":
+            stmt = stmt.where(Job.availability_status == "ACTIVE")
+        else:
+            stmt = stmt.where(Job.availability_status.notin_(("EXPIRED", "CLOSED")))
         if user_id is not None:
             stmt = stmt.where(or_(Job.created_by_user_id.is_(None), Job.created_by_user_id == user_id))
         else:
             stmt = stmt.where(Job.created_by_user_id.is_(None))
+        if country == "us":
+            stmt = stmt.where(
+                or_(
+                    Job.location.ilike("%usa%"),
+                    Job.location.ilike("%united states%"),
+                    Job.location.ilike("%u.s.%"),
+                    Job.location.ilike("%, us%"),
+                    Job.location.ilike("%remote%us%"),
+                    Job.source_platform.ilike("%usa%"),
+                )
+            )
+        elif country == "in":
+            stmt = stmt.where(
+                or_(
+                    Job.location.ilike("%india%"),
+                    and_(
+                        ~Job.location.ilike("%, usa"),
+                        ~Job.location.ilike("%united states%"),
+                        ~Job.source_platform.ilike("%usa%"),
+                    ),
+                )
+            )
         if remote is True:
             stmt = stmt.where(Job.is_remote.is_(True))
         if location and location.strip():
@@ -703,12 +933,31 @@ class JobService:
         min_score: float = 0.0,
         sort_by: str = "best_match",
         india_only: bool = True,
+        country: Optional[str] = None,
         match_roles: bool = True,
+        active_only: bool = True,
+        workplace_type: Optional[str] = None,
+        posted_within: Optional[str] = None,
+        role_track: Optional[str] = None,
+        industry: Optional[str] = None,
+        employment_type: Optional[str] = None,
+        us_state: Optional[str] = None,
+        min_salary: Optional[float] = None,
+        max_salary: Optional[float] = None,
         page: int = 1,
         page_size: int = 20,
         auto_sync_if_low: bool = True,
     ) -> Dict[str, Any]:
+        from app.modules.jobs.quality import (
+            classify_industry_bucket,
+            classify_recency,
+            classify_remote_eligibility,
+            extract_us_state_code,
+            is_technical_role,
+        )
+
         global _LAST_EXPIRY_RUN
+        country_code = normalize_country(country, india_only=india_only)
         now = datetime.utcnow()
         if _LAST_EXPIRY_RUN is None or (now - _LAST_EXPIRY_RUN) >= timedelta(hours=1):
             _LAST_EXPIRY_RUN = now
@@ -722,6 +971,14 @@ class JobService:
         q_low = query.strip().lower() if query else ""
         loc_terms = [part.strip().lower() for part in re.split(r"[,/]", location or "") if part.strip()]
         src_low = source_filter.strip().lower() if source_filter else ""
+        wp_upper = (workplace_type or "").strip().upper()
+        pw_low = (posted_within or "").strip().lower()
+        max_age_map = {"today": 1, "1d": 1, "7d": 7, "14d": 14, "30d": 30, "45d": 45}
+        max_age_filter = max_age_map.get(pw_low)
+        track_low = (role_track or "").strip().lower()
+        ind_low = (industry or "").strip().lower()
+        emp_low = (employment_type or "").strip().lower()
+        state_upper = (us_state or "").strip().upper()
 
         def _filter_rows(raw_rows):
             matched = []
@@ -729,7 +986,7 @@ class JobService:
                 company_name = (company.name if company else None) or job.company_name or "Company"
                 source_name = (source.source_name if source else None) or job.source_platform or "Direct Portal"
 
-                if india_only and not is_india_job(job.location or "", job.title, job.description):
+                if not matches_country(country_code, job.location or "", job.title, job.description):
                     continue
                 if match_roles and target_role_str and not q_low and not matches_target_roles(job.title, job.description, target_role_str):
                     continue
@@ -739,44 +996,296 @@ class JobService:
                     continue
                 if remote is True and not job.is_remote:
                     continue
-                if src_low and src_low not in source_name.lower():
+                if src_low and not matches_source_filter(src_low, source_name, job.source_url or "", country_code):
                     continue
+                if max_age_filter is not None:
+                    _rb, age_d = classify_recency(job.posted_at, now)
+                    if age_d is None or age_d > max_age_filter:
+                        continue
+                if wp_upper and wp_upper != "ALL":
+                    j_wt = (getattr(job, "workplace_type", None) or "").upper()
+                    if not j_wt:
+                        j_wt = classify_remote_eligibility(
+                            title=job.title or "",
+                            location=job.location or "",
+                            description=job.description or "",
+                            is_remote_flag=bool(job.is_remote),
+                            structured_workplace=job.work_mode or "",
+                        )["workplace_type"]
+                    if wp_upper == "REMOTE":
+                        if not j_wt.startswith("REMOTE_"):
+                            continue
+                    elif j_wt != wp_upper:
+                        continue
+                if track_low in ("technical", "nontechnical"):
+                    is_tech = is_technical_role(job.title or "", job.description or "")
+                    if track_low == "technical" and not is_tech:
+                        continue
+                    if track_low == "nontechnical" and is_tech:
+                        continue
+                if ind_low and ind_low != "all":
+                    j_ind = classify_industry_bucket(job.title or "", company_name, job.provider_name or "")
+                    if ind_low not in j_ind.lower():
+                        continue
+                if emp_low and emp_low != "all":
+                    j_emp = (getattr(job, "employment_type", None) or "").lower()
+                    if emp_low not in j_emp:
+                        continue
+                if state_upper and state_upper != "ALL":
+                    j_st = extract_us_state_code(job.location or "")
+                    restr = (getattr(job, "remote_state_restrictions", None) or "").upper()
+                    if j_st != state_upper and state_upper not in [x.strip() for x in restr.split(",") if x.strip()]:
+                        continue
+                if min_salary is not None:
+                    hi = float(job.salary_max or job.salary_min or 0)
+                    if hi < min_salary:
+                        continue
+                if max_salary is not None:
+                    lo = float(job.salary_min or job.salary_max or 0)
+                    if lo <= 0 or lo > max_salary:
+                        continue
                 matched.append((job, company_name, source_name))
             return matched
 
+        # Fast two-phase SQL path for large USA unfiltered/metadata-filtered searches:
+        # Avoids loading 250MB+ of JD text & embeddings for all 84K+ rows on every page 1 request!
+        safe_page_size = max(1, min(100, page_size))
+        can_use_fast_sql = (
+            country_code == "us"
+            and active_only
+            and not q_low
+            and not (match_roles and target_role_str)
+            and not src_low
+            and not track_low
+            and not ind_low
+            and not state_upper
+            and min_score <= 0.0
+        )
+        if can_use_fast_sql:
+            from sqlalchemy import func
+            from sqlalchemy.orm import load_only
+
+            base_where = [
+                Job.status == "ACTIVE",
+                Job.availability_status == "ACTIVE",
+                or_(Job.created_by_user_id.is_(None), Job.created_by_user_id == user.user_id),
+                or_(
+                    Job.location.ilike("%usa%"),
+                    Job.location.ilike("%united states%"),
+                    Job.location.ilike("%u.s.%"),
+                    Job.location.ilike("%, us%"),
+                    Job.location.ilike("%remote%us%"),
+                    Job.source_platform.ilike("%usa%"),
+                ),
+            ]
+            if remote is True:
+                base_where.append(Job.is_remote.is_(True))
+            if loc_terms:
+                base_where.append(or_(*[Job.location.ilike(f"%{term}%") for term in loc_terms]))
+            if max_age_filter is not None:
+                base_where.append(Job.posted_at >= (now - timedelta(days=max_age_filter)))
+            if wp_upper and wp_upper != "ALL":
+                if wp_upper == "REMOTE":
+                    base_where.append(
+                        Job.workplace_type.in_(
+                            ("REMOTE_USA", "REMOTE_US_STATE_RESTRICTED", "REMOTE_US_TIMEZONE_RESTRICTED", "REMOTE_GLOBAL")
+                        )
+                    )
+                else:
+                    base_where.append(Job.workplace_type == wp_upper)
+            if emp_low and emp_low != "all":
+                base_where.append(Job.employment_type.ilike(f"%{emp_low}%"))
+            if min_salary is not None:
+                base_where.append(func.coalesce(Job.salary_max, Job.salary_min, 0) >= min_salary)
+            if max_salary is not None:
+                base_where.append(func.coalesce(Job.salary_min, Job.salary_max, 0) > 0)
+                base_where.append(func.coalesce(Job.salary_min, Job.salary_max, 0) <= max_salary)
+
+            exact_total = int((await db.execute(select(func.count(Job.job_id)).where(*base_where))).scalar() or 0)
+            total_pages = max(1, math.ceil(exact_total / safe_page_size)) if exact_total > 0 else 1
+            safe_page = max(1, min(page, total_pages))
+            start = (safe_page - 1) * safe_page_size
+
+            # Fetch lightweight page IDs (or top 1,500 window for best_match/ats_score) WITHOUT description/embedding!
+            win_limit = safe_page_size if sort_by == "recent" else (1500 if start < 1500 else safe_page_size)
+            win_offset = start if (sort_by == "recent" or start >= 1500) else 0
+            id_stmt = (
+                select(Job.job_id)
+                .where(*base_where)
+                .order_by(Job.posted_at.desc())
+                .limit(win_limit)
+                .offset(win_offset)
+            )
+            page_ids = [r[0] for r in (await db.execute(id_stmt)).all()]
+            if page_ids:
+                # For best_match/ats_score inside top 1,500 window, load lightweight scoring columns (no huge embedding)
+                detail_stmt = (
+                    select(Job, Company, JobSource)
+                    .outerjoin(Company, Job.company_id == Company.company_id)
+                    .outerjoin(JobSource, Job.source_id == JobSource.source_id)
+                    .options(load_only(
+                        Job.job_id, Job.company_id, Job.source_id, Job.title, Job.company_name,
+                        Job.location, Job.is_remote, Job.min_yoe, Job.salary_min, Job.salary_max,
+                        Job.source_url, Job.canonical_url, Job.source_platform, Job.provider_name,
+                        Job.employment_type, Job.work_mode, Job.workplace_type, Job.remote_eligibility,
+                        Job.remote_state_restrictions, Job.recency_bucket, Job.posted_at,
+                        Job.first_seen_at, Job.last_seen_at, Job.availability_status,
+                        Job.application_deadline, Job.last_validated_at, Job.closure_reason,
+                        Job.duplicate_confidence,
+                        *([Job.description] if sort_by == "recent" or start >= 1500 else []),
+                    ))
+                    .where(Job.job_id.in_(page_ids))
+                )
+                fetched_map = {str(j.job_id): (j, (c.name if c else None) or j.company_name or "Company", (s.source_name if s else None) or j.source_platform or "Direct Portal") for j, c, s in (await db.execute(detail_stmt)).all()}
+                ordered_rows = [fetched_map[str(jid)] for jid in page_ids if str(jid) in fetched_map]
+            else:
+                ordered_rows = []
+
+            saved_res = await db.execute(select(SavedJob.job_id).where(SavedJob.user_id == user.user_id))
+            saved_ids = {str(jid) for jid in saved_res.scalars().all()}
+            candidate_ctx = build_candidate_match_context(profile, resume, precompute_lexical=True)
+
+            if sort_by != "recent" and start < 1500 and ordered_rows:
+                # Score lightweight title/location first (instant!), then load full description ONLY for final 20 page items!
+                prelim = []
+                for job, comp_n, src_n in ordered_rows:
+                    sc = compute_job_scores(
+                        job.title, job.title, job.location, bool(job.is_remote), job.min_yoe or 0,
+                        profile, resume, use_neural=False, candidate_context=candidate_ctx,
+                    )
+                    prelim.append((sc["ats_score" if sort_by == "ats_score" else "best_match_score"], job.job_id))
+                prelim.sort(key=lambda x: x[0], reverse=True)
+                final_ids = [jid for _, jid in prelim[start : start + safe_page_size]]
+                if final_ids:
+                    full_stmt = (
+                        select(Job, Company, JobSource)
+                        .outerjoin(Company, Job.company_id == Company.company_id)
+                        .outerjoin(JobSource, Job.source_id == JobSource.source_id)
+                        .where(Job.job_id.in_(final_ids))
+                    )
+                    fmap = {str(j.job_id): (j, (c.name if c else None) or j.company_name or "Company", (s.source_name if s else None) or j.source_platform or "Direct Portal") for j, c, s in (await db.execute(full_stmt)).all()}
+                    ordered_rows = [fmap[str(jid)] for jid in final_ids if str(jid) in fmap]
+                else:
+                    ordered_rows = []
+
+            page_items: List[dict] = []
+            for job, company_name, source_name in ordered_rows:
+                scores = compute_job_scores(
+                    job.title, job.description, job.location, bool(job.is_remote), job.min_yoe or 0,
+                    profile, resume, use_neural=False, candidate_context=candidate_ctx,
+                )
+                rec_bucket, age_days = classify_recency(job.posted_at, now)
+                stored_wt = getattr(job, "workplace_type", None) or ("REMOTE_USA" if job.is_remote else "ONSITE")
+                page_items.append(
+                    {
+                        "job_id": str(job.job_id),
+                        "title": job.title,
+                        "company_id": str(job.company_id) if job.company_id else None,
+                        "company_name": company_name,
+                        "source_name": source_name,
+                        "source_url": job.source_url,
+                        "canonical_url": getattr(job, "canonical_url", None) or job.source_url,
+                        "location": job.location,
+                        "is_remote": bool(job.is_remote) and stored_wt not in ("HYBRID", "ONSITE"),
+                        "workplace_type": stored_wt,
+                        "remote_eligibility": getattr(job, "remote_eligibility", None),
+                        "remote_state_restrictions": getattr(job, "remote_state_restrictions", None),
+                        "employment_type": getattr(job, "employment_type", None),
+                        "industry": classify_industry_bucket(job.title or "", company_name, job.provider_name or ""),
+                        "role_track": "technical" if is_technical_role(job.title or "", job.description or "") else "nontechnical",
+                        "recency_bucket": getattr(job, "recency_bucket", None) or rec_bucket,
+                        "age_days": age_days,
+                        "min_yoe": job.min_yoe,
+                        "salary_min": float(job.salary_min) if job.salary_min else None,
+                        "salary_max": float(job.salary_max) if job.salary_max else None,
+                        "description": strip_html(job.description),
+                        "posted_at": job.posted_at.isoformat() if job.posted_at else None,
+                        "first_seen_at": job.first_seen_at.isoformat() if getattr(job, "first_seen_at", None) else None,
+                        "last_seen_at": job.last_seen_at.isoformat() if getattr(job, "last_seen_at", None) else None,
+                        "availability_status": getattr(job, "availability_status", None) or "ACTIVE",
+                        "application_deadline": job.application_deadline.isoformat() if getattr(job, "application_deadline", None) else None,
+                        "last_validated_at": job.last_validated_at.isoformat() if getattr(job, "last_validated_at", None) else None,
+                        "closure_reason": getattr(job, "closure_reason", None),
+                        "duplicate_confidence": float(job.duplicate_confidence) if getattr(job, "duplicate_confidence", None) is not None else None,
+                        "is_saved": str(job.job_id) in saved_ids,
+                        **scores,
+                    }
+                )
+            return {
+                "jobs": page_items,
+                "total": exact_total,
+                "page": safe_page,
+                "page_size": safe_page_size,
+                "total_pages": total_pages,
+                "target_roles": target_roles,
+                "auto_synced": 0,
+                "country": country_code,
+            }
+
         rows = await JobService._fetch_candidate_rows(
-            db, location, remote, query=query, source_filter=source_filter, user_id=user.user_id
+            db, location, remote, query=query, source_filter=source_filter, user_id=user.user_id, country=country_code, active_only=active_only
         )
         filtered = _filter_rows(rows)
 
         auto_synced = 0
-        if auto_sync_if_low and len(filtered) < 5 and not src_low and remote is not True:
+        if auto_sync_if_low and len(filtered) < 5 and not src_low and remote is not True and country_code in ("in", "us"):
             sync_term = (query or "").strip() or (target_roles[0] if target_roles else "Software Engineer")
-            auto_synced = await JobService._maybe_sync_on_demand(db, sync_term)
+            auto_synced = await JobService._maybe_sync_on_demand(db, sync_term, country=country_code)
             if auto_synced > 0:
-                cat_fp = await _catalog_fingerprint(db)
-                cache_key = (
-                    cand_fp,
-                    cat_fp,
-                    q_low,
-                    tuple(loc_terms),
-                    bool(remote) if remote is not None else None,
-                    src_low,
-                    min_score_val,
-                    sort_by,
-                    bool(india_only),
-                    bool(match_roles),
-                )
                 rows = await JobService._fetch_candidate_rows(
-                    db, location, remote, query=query, source_filter=source_filter, user_id=user.user_id
+                    db, location, remote, query=query, source_filter=source_filter, user_id=user.user_id, country=country_code, active_only=active_only
                 )
                 filtered = _filter_rows(rows)
 
         saved_res = await db.execute(select(SavedJob.job_id).where(SavedJob.user_id == user.user_id))
         saved_ids = {str(jid) for jid in saved_res.scalars().all()}
 
+        safe_page_size = max(1, min(100, page_size))
+        candidate_ctx = build_candidate_match_context(profile, resume, precompute_lexical=True)
+
+        # Fast path: when sorting by recency with no min_score filter, paginate BEFORE scoring
+        if sort_by == "recent" and min_score <= 0.0:
+            filtered.sort(
+                key=lambda tup: tup[0].posted_at.isoformat() if tup[0].posted_at else "",
+                reverse=True,
+            )
+            total = len(filtered)
+            total_pages = max(1, math.ceil(total / safe_page_size)) if total > 0 else 1
+            safe_page = max(1, min(page, total_pages))
+            start = (safe_page - 1) * safe_page_size
+            rows_to_score = filtered[start : start + safe_page_size]
+            paginate_after = False
+            override_total = None
+        elif min_score <= 0.0 and len(filtered) > 1500:
+            # Large-corpus guard (84K+ jobs): avoid timing out / blocking the event loop
+            # by scoring the 1,500 most recent matches while preserving exact total & pagination.
+            filtered.sort(
+                key=lambda tup: tup[0].posted_at.isoformat() if tup[0].posted_at else "",
+                reverse=True,
+            )
+            exact_total = len(filtered)
+            total_pages = max(1, math.ceil(exact_total / safe_page_size)) if exact_total > 0 else 1
+            safe_page = max(1, min(page, total_pages))
+            start = (safe_page - 1) * safe_page_size
+            if start < 1500:
+                rows_to_score = filtered[:1500]
+                paginate_after = True
+                override_total = (exact_total, total_pages, safe_page, start)
+            else:
+                rows_to_score = filtered[start : start + safe_page_size]
+                paginate_after = False
+                total = exact_total
+                override_total = None
+        else:
+            rows_to_score = filtered
+            total = 0
+            total_pages = 1
+            safe_page = max(1, page)
+            paginate_after = True
+            override_total = None
+
         scored: List[dict] = []
-        for job, company_name, source_name in filtered:
+        for job, company_name, source_name in rows_to_score:
             scores = compute_job_scores(
                 job.title,
                 job.description,
@@ -786,9 +1295,29 @@ class JobService:
                 profile,
                 resume,
                 use_neural=False,
+                candidate_context=candidate_ctx,
             )
-            if scores["best_match_score"] < min_score:
+            if paginate_after and scores["best_match_score"] < min_score:
                 continue
+
+            rec_bucket, age_days = classify_recency(job.posted_at, now)
+            stored_wt = getattr(job, "workplace_type", None)
+            if not stored_wt:
+                _ri = classify_remote_eligibility(
+                    title=job.title or "",
+                    location=job.location or "",
+                    description=job.description or "",
+                    is_remote_flag=bool(job.is_remote),
+                    structured_workplace=job.work_mode or "",
+                )
+                stored_wt = _ri["workplace_type"]
+                rem_elig = _ri["remote_eligibility"]
+                rem_states = _ri["remote_state_restrictions"]
+                eff_remote = bool(_ri["is_remote"])
+            else:
+                rem_elig = getattr(job, "remote_eligibility", None)
+                rem_states = getattr(job, "remote_state_restrictions", None)
+                eff_remote = bool(job.is_remote) and stored_wt not in ("HYBRID", "ONSITE")
 
             scored.append(
                 {
@@ -798,31 +1327,53 @@ class JobService:
                     "company_name": company_name,
                     "source_name": source_name,
                     "source_url": job.source_url,
+                    "canonical_url": getattr(job, "canonical_url", None) or job.source_url,
                     "location": job.location,
-                    "is_remote": bool(job.is_remote),
+                    "is_remote": eff_remote,
+                    "workplace_type": stored_wt,
+                    "remote_eligibility": rem_elig,
+                    "remote_state_restrictions": rem_states,
+                    "employment_type": getattr(job, "employment_type", None),
+                    "industry": classify_industry_bucket(job.title or "", company_name, job.provider_name or ""),
+                    "role_track": "technical" if is_technical_role(job.title or "", job.description or "") else "nontechnical",
+                    "recency_bucket": getattr(job, "recency_bucket", None) or rec_bucket,
+                    "age_days": age_days,
                     "min_yoe": job.min_yoe,
                     "salary_min": float(job.salary_min) if job.salary_min else None,
                     "salary_max": float(job.salary_max) if job.salary_max else None,
                     "description": job.description,
                     "posted_at": job.posted_at.isoformat() if job.posted_at else None,
+                    "first_seen_at": job.first_seen_at.isoformat() if getattr(job, "first_seen_at", None) else None,
+                    "last_seen_at": job.last_seen_at.isoformat() if getattr(job, "last_seen_at", None) else None,
+                    "availability_status": getattr(job, "availability_status", None) or "ACTIVE",
+                    "application_deadline": job.application_deadline.isoformat() if getattr(job, "application_deadline", None) else None,
+                    "last_validated_at": job.last_validated_at.isoformat() if getattr(job, "last_validated_at", None) else None,
+                    "closure_reason": getattr(job, "closure_reason", None),
+                    "duplicate_confidence": float(job.duplicate_confidence) if getattr(job, "duplicate_confidence", None) is not None else None,
                     "is_saved": str(job.job_id) in saved_ids,
                     **scores,
                 }
             )
 
-        if sort_by == "ats_score":
-            scored.sort(key=lambda x: x["ats_score"], reverse=True)
-        elif sort_by == "recent":
-            scored.sort(key=lambda x: x["posted_at"] or "", reverse=True)
-        else:
-            scored.sort(key=lambda x: x["best_match_score"], reverse=True)
+        if paginate_after:
+            if sort_by == "ats_score":
+                scored.sort(key=lambda x: x["ats_score"], reverse=True)
+            elif sort_by == "recent":
+                scored.sort(key=lambda x: x["posted_at"] or "", reverse=True)
+            else:
+                scored.sort(key=lambda x: x["best_match_score"], reverse=True)
 
-        total = len(scored)
-        safe_page_size = max(1, min(100, page_size))
-        total_pages = max(1, math.ceil(total / safe_page_size)) if total > 0 else 1
-        safe_page = max(1, min(page, total_pages))
-        start = (safe_page - 1) * safe_page_size
-        page_items = scored[start : start + safe_page_size]
+            if override_total is not None:
+                total, total_pages, safe_page, start = override_total
+                page_items = scored[start : start + safe_page_size]
+            else:
+                total = len(scored)
+                total_pages = max(1, math.ceil(total / safe_page_size)) if total > 0 else 1
+                safe_page = max(1, min(page, total_pages))
+                start = (safe_page - 1) * safe_page_size
+                page_items = scored[start : start + safe_page_size]
+        else:
+            page_items = scored
         for item in page_items:
             item["description"] = strip_html(item["description"])
 
@@ -834,6 +1385,7 @@ class JobService:
             "total_pages": total_pages,
             "target_roles": target_roles,
             "auto_synced": auto_synced,
+            "country": country_code,
         }
 
     @staticmethod
@@ -847,6 +1399,7 @@ class JobService:
         min_score: float = 0.0,
         sort_by: str = "best_match",
         india_only: bool = True,
+        country: Optional[str] = None,
         match_roles: bool = True,
     ) -> List[dict]:
         data = await JobService.search_jobs_paginated(
@@ -859,6 +1412,7 @@ class JobService:
             min_score=min_score,
             sort_by=sort_by,
             india_only=india_only,
+            country=country,
             match_roles=match_roles,
             page=1,
             page_size=100,

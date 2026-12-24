@@ -43,9 +43,10 @@ async def test_forgot_password_otp_email_and_phone_login():
                     json={
                         "full_name": "Sreeti Test",
                         "email": "sreeti.otp@example.com",
-                        "phone": "+91 98765 43210",
+                        "phone": "+91 9876543210",
                         "password": "Password123!",
                         "confirm_password": "Password123!",
+                        "privacy_policy_accepted": True,
                     },
                 )
                 assert reg_res.status_code == 201

@@ -30,7 +30,7 @@ async def test_groq_returns_completion_on_200(monkeypatch):
     monkeypatch.setattr(groq_client.settings, "GROQ_API_KEY", "gsk_test_key")
     monkeypatch.setattr(groq_client.settings, "GROQ_MODEL", "llama-3.1-8b-instant")
 
-    async def fake_post(self, url, headers=None, json=None):
+    async def fake_post(self, url, headers=None, json=None, timeout=None):
         assert headers["Authorization"] == "Bearer gsk_test_key"
         assert json["model"] == "llama-3.1-8b-instant"
         return _FakeResponse(
@@ -48,7 +48,7 @@ async def test_groq_returns_completion_on_200(monkeypatch):
 async def test_groq_logs_and_falls_back_on_401(monkeypatch, caplog):
     monkeypatch.setattr(groq_client.settings, "GROQ_API_KEY", "gsk_secret_bad_key")
 
-    async def fake_post(self, url, headers=None, json=None):
+    async def fake_post(self, url, headers=None, json=None, timeout=None):
         return _FakeResponse(
             401,
             text='{"error":{"message":"Invalid API Key","code":"invalid_api_key"}}',
@@ -68,7 +68,7 @@ async def test_groq_logs_and_falls_back_on_401(monkeypatch, caplog):
 async def test_groq_logs_and_falls_back_on_network_error(monkeypatch, caplog):
     monkeypatch.setattr(groq_client.settings, "GROQ_API_KEY", "gsk_test_key")
 
-    async def fake_post(self, url, headers=None, json=None):
+    async def fake_post(self, url, headers=None, json=None, timeout=None):
         raise httpx.ConnectError("connection failed")
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
@@ -87,7 +87,7 @@ async def test_groq_supports_multi_turn_messages(monkeypatch):
 
     captured_payload = {}
 
-    async def fake_post(self, url, headers=None, json=None):
+    async def fake_post(self, url, headers=None, json=None, timeout=None):
         captured_payload.update(json)
         return _FakeResponse(
             200,
@@ -151,7 +151,7 @@ async def test_groq_fails_over_on_daily_tpd_429_and_404(monkeypatch):
     called_models = []
     seen_payloads = []
 
-    async def fake_post(self, url, headers=None, json=None):
+    async def fake_post(self, url, headers=None, json=None, timeout=None):
         called_models.append(json["model"])
         seen_payloads.append(json)
         if json["model"] == "openai/gpt-oss-20b":

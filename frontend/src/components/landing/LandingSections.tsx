@@ -335,7 +335,12 @@ export function LandingSections({
   onProtectedNav,
 }: LandingSectionsProps) {
   const router = useRouter();
-  const prefersReduced = useReducedMotion();
+  const rawPrefersReduced = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReduced = hasMounted && Boolean(rawPrefersReduced);
   const [activeJobIdx, setActiveJobIdx] = useState(0);
   const [activeStageIdx, setActiveStageIdx] = useState(0);
   const [activeHowIdx, setActiveHowIdx] = useState(0);

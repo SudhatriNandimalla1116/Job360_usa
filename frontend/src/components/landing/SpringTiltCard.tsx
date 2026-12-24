@@ -32,10 +32,12 @@ export function SpringTiltCard({
   maxTilt = 8,
 }: SpringTiltCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
-  const prefersReducedMotion = useReducedMotion() ?? false;
+  const rawPrefersReducedMotion = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
 
   useEffect(() => {
+    setHasMounted(true);
     const mq = window.matchMedia("(hover: none), (pointer: coarse)");
     const update = () => setIsTouchDevice(mq.matches);
     update();
@@ -43,7 +45,7 @@ export function SpringTiltCard({
     return () => mq.removeEventListener("change", update);
   }, []);
 
-  const disabled = prefersReducedMotion || isTouchDevice;
+  const disabled = (hasMounted && Boolean(rawPrefersReducedMotion)) || isTouchDevice;
 
   // Normalized cursor position from -0.5 to 0.5
   const rawX = useMotionValue(0);

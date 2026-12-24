@@ -126,10 +126,39 @@ async def lifespan(app: FastAPI):
                         row[1]
                         for row in (await conn.execute(text("PRAGMA table_info(jobs)"))).fetchall()
                     }
-                    if "created_by_user_id" not in job_cols:
-                        await conn.execute(
-                            text("ALTER TABLE jobs ADD COLUMN created_by_user_id VARCHAR(36)")
-                        )
+                    for col_name, col_def in (
+                        ("created_by_user_id", "VARCHAR(36)"),
+                        ("provider_name", "VARCHAR(60)"),
+                        ("provider_job_id", "VARCHAR(180)"),
+                        ("employment_type", "VARCHAR(60)"),
+                        ("work_mode", "VARCHAR(20)"),
+                        ("last_checked_at", "DATETIME"),
+                        ("last_updated_at", "DATETIME"),
+                        ("missing_checks", "INTEGER NOT NULL DEFAULT 0"),
+                        ("availability_status", "VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'"),
+                        ("application_deadline", "DATETIME"),
+                        ("last_validated_at", "DATETIME"),
+                        ("closure_reason", "VARCHAR(255)"),
+                    ):
+                        if col_name not in job_cols:
+                            await conn.execute(
+                                text(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
+                            )
+                    await conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS ix_jobs_provider_name ON jobs (provider_name)")
+                    )
+                    await conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS ix_jobs_provider_job_id ON jobs (provider_job_id)")
+                    )
+                    await conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS ix_jobs_last_updated_at ON jobs (last_updated_at)")
+                    )
+                    await conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS ix_jobs_availability_status ON jobs (availability_status)")
+                    )
+                    await conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS ix_jobs_application_deadline ON jobs (application_deadline)")
+                    )
                     privacy_cols = {
                         row[1]
                         for row in (await conn.execute(text("PRAGMA table_info(candidate_privacy)"))).fetchall()
@@ -170,6 +199,22 @@ async def lifespan(app: FastAPI):
                     await conn.execute(
                         text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS created_by_user_id UUID")
                     )
+                    for col_name, col_def in (
+                        ("provider_name", "VARCHAR(60)"),
+                        ("provider_job_id", "VARCHAR(180)"),
+                        ("employment_type", "VARCHAR(60)"),
+                        ("work_mode", "VARCHAR(20)"),
+                        ("last_checked_at", "TIMESTAMP"),
+                        ("last_updated_at", "TIMESTAMP"),
+                        ("missing_checks", "INTEGER NOT NULL DEFAULT 0"),
+                        ("availability_status", "VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'"),
+                        ("application_deadline", "TIMESTAMP"),
+                        ("last_validated_at", "TIMESTAMP"),
+                        ("closure_reason", "VARCHAR(255)"),
+                    ):
+                        await conn.execute(
+                            text(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {col_name} {col_def}")
+                        )
                     await conn.execute(
                         text("ALTER TABLE candidate_privacy ADD COLUMN IF NOT EXISTS allow_resume_view BOOLEAN NOT NULL DEFAULT TRUE")
                     )
@@ -335,8 +380,19 @@ async def lifespan(app: FastAPI):
             logger.info("Database schema verified/initialized.")
         except Exception as exc:
             logger.warning(f"Database auto-init skipped (is PostgreSQL running?): {exc}")
+    if settings.USA_SYNC_SCHEDULER_ENABLED:
+        try:
+            from app.modules.jobs.usa_sync_service import usa_scheduler
+            usa_scheduler.start()
+        except Exception as sched_exc:
+            logger.warning(f"USA job scheduler failed to start: {sched_exc}")
     yield
     logger.info("Shutting down Job360 backend application services...")
+    try:
+        from app.modules.jobs.usa_sync_service import usa_scheduler
+        await usa_scheduler.stop()
+    except Exception:
+        pass
     try:
         from app.ai.groq_client import close_http_client
         await close_http_client()

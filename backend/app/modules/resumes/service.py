@@ -301,13 +301,14 @@ def _extract_labeled_skills(text: str) -> List[str]:
     return extracted
 
 
-_ALIAS_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
-    (canonical, re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])"))
+_ALIAS_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str]], ...] = tuple(
+    (alias, canonical, re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])"))
     for alias, canonical in SKILL_ALIASES.items()
 )
 
-_CANONICAL_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
+_CANONICAL_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str]], ...] = tuple(
     (
+        skill.lower(),
         skill,
         re.compile(
             rf"(?<![a-z0-9]){re.escape(skill.lower())}"
@@ -318,8 +319,8 @@ _CANONICAL_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
     for skill in CANONICAL_SKILLS
 )
 
-_CASE_SENSITIVE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
-    (cs_skill, re.compile(rf"(?<![A-Za-z0-9+#.]){re.escape(cs_skill)}(?![A-Za-z0-9+#.])"))
+_CASE_SENSITIVE_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str]], ...] = tuple(
+    (cs_skill, cs_skill, re.compile(rf"(?<![A-Za-z0-9+#.]){re.escape(cs_skill)}(?![A-Za-z0-9+#.])"))
     for cs_skill in CASE_SENSITIVE_SKILLS
 )
 
@@ -388,15 +389,15 @@ def extract_skills_from_text(text: str) -> List[str]:
     found: List[str] = []
     seen_low: Set[str] = set()
 
-    for canonical, pat in _ALIAS_PATTERNS:
-        if pat.search(lower):
+    for needle, canonical, pat in _ALIAS_PATTERNS:
+        if needle in lower and pat.search(lower):
             c_low = canonical.lower()
             if c_low not in seen_low:
                 found.append(canonical)
                 seen_low.add(c_low)
 
-    for skill, pat in _CANONICAL_PATTERNS:
-        if pat.search(lower):
+    for needle, skill, pat in _CANONICAL_PATTERNS:
+        if needle in lower and pat.search(lower):
             s_low = skill.lower()
             if s_low not in seen_low:
                 found.append(skill)
@@ -406,8 +407,8 @@ def extract_skills_from_text(text: str) -> List[str]:
         found.append("Go")
         seen_low.add("go")
 
-    for cs_skill, pat in _CASE_SENSITIVE_PATTERNS:
-        if pat.search(raw):
+    for needle, cs_skill, pat in _CASE_SENSITIVE_PATTERNS:
+        if needle in raw and pat.search(raw):
             cs_low = cs_skill.lower()
             if cs_low not in seen_low:
                 found.append(cs_skill)
@@ -910,6 +911,7 @@ def parse_resume_bytes(filename: str, content: bytes) -> Dict[str, Any]:
         validate_document_magic_bytes(ext, content)
         pages: List[str] = []
         seen_links: set[str] = set()
+        extracted_links: List[str] = []
         try:
             with fitz.open(stream=content, filetype="pdf") as doc:
                 for page in doc:

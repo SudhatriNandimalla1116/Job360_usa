@@ -16,6 +16,7 @@ import {
   Clock,
   Compass,
   ExternalLink,
+  Globe,
   Heart,
   Kanban,
   LayoutGrid,
@@ -28,6 +29,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import axios from "axios";
 import { apiClient } from "@/lib/api";
 import { formatPostedTimestamp, safeExternalUrl } from "@/lib/utils";
 import { MatchScorePill } from "@/components/common/MatchScorePill";
@@ -55,11 +57,22 @@ interface ExploreJob {
   source_url: string;
   location: string;
   is_remote: boolean;
+  workplace_type?: string | null;
+  remote_eligibility?: string | null;
+  remote_state_restrictions?: string | null;
+  employment_type?: string | null;
+  industry?: string | null;
+  role_track?: string | null;
+  recency_bucket?: string | null;
+  age_days?: number | null;
   min_yoe: number;
   salary_min?: number | null;
   salary_max?: number | null;
   description: string;
   posted_at?: string;
+  availability_status?: "ACTIVE" | "EXPIRED" | "CLOSED" | "UNKNOWN";
+  application_deadline?: string | null;
+  closure_reason?: string | null;
   is_saved: boolean;
   best_match_score: number;
   job_match_score: number;
@@ -69,8 +82,49 @@ interface ExploreJob {
   missing_skills: string[];
 }
 
-function formatInrSalary(min?: number | null, max?: number | null): string | null {
+type JobCountry = "in" | "us";
+
+const INDIA_SOURCE_OPTIONS = [
+  { value: "", label: "All India Portals" },
+  { value: "Naukri", label: "Naukri" },
+  { value: "LinkedIn", label: "LinkedIn India" },
+  { value: "Indeed", label: "Indeed India" },
+  { value: "Foundit", label: "Foundit" },
+  { value: "Adzuna", label: "Adzuna India" },
+  { value: "Jooble", label: "Jooble India" },
+  { value: "Greenhouse", label: "Greenhouse ATS" },
+  { value: "Lever", label: "Lever ATS" },
+  { value: "Company Career", label: "Company Portals" },
+];
+
+const USA_SOURCE_OPTIONS = [
+  { value: "", label: "All USA Portals" },
+  { value: "usajobs", label: "USAJOBS" },
+  { value: "smartrecruiters", label: "SmartRecruiters" },
+  { value: "sulekha", label: "Sulekha Jobs" },
+  { value: "jsearch", label: "JSearch" },
+  { value: "adzuna usa", label: "Adzuna USA" },
+  { value: "jooble usa", label: "Jooble USA" },
+  { value: "workday", label: "Workday" },
+  { value: "greenhouse", label: "Greenhouse" },
+  { value: "lever", label: "Lever" },
+  { value: "ashby", label: "Ashby" },
+  { value: "workable", label: "Workable" },
+  { value: "applicantpro", label: "ApplicantPro" },
+  { value: "ceipal", label: "Ceipal" },
+  { value: "findrole", label: "FindRole" },
+];
+
+function formatSalary(
+  min?: number | null,
+  max?: number | null,
+  country: JobCountry = "in"
+): string | null {
   const fmt = (val: number) => {
+    if (country === "us") {
+      if (val >= 1000) return `$${Math.round(val / 1000)}K`;
+      return `$${Math.round(val)}`;
+    }
     if (val >= 100000) return `₹${(val / 100000).toFixed(val % 100000 === 0 ? 0 : 1)}L`;
     if (val >= 1000) return `₹${Math.round(val / 1000)}K`;
     return `₹${val}`;
@@ -89,10 +143,18 @@ export default function ExplorePage() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
+  const [country, setCountry] = useState<JobCountry>("in");
   const [query, setQuery] = useState("");
   const [location, setLocation] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
   const [remoteOnly, setRemoteOnly] = useState(false);
+  const [workplaceType, setWorkplaceType] = useState("ALL");
+  const [postedWithin, setPostedWithin] = useState("all");
+  const [roleTrack, setRoleTrack] = useState("all");
+  const [industryFilter, setIndustryFilter] = useState("all");
+  const [employmentType, setEmploymentType] = useState("all");
+  const [usState, setUsState] = useState("ALL");
+  const [minSalary, setMinSalary] = useState("");
   const [myRolesOnly, setMyRolesOnly] = useState(true);
   const [targetRoles, setTargetRoles] = useState<string[]>([]);
   const [customSkills, setCustomSkills] = useState<string[]>([]);
@@ -103,6 +165,11 @@ export default function ExplorePage() {
   const [totalPages, setTotalPages] = useState(1);
   const [sortBy, setSortBy] = useState<"best_match" | "ats_score" | "recent">("best_match");
   const [viewMode, setViewMode] = useState<"grid" | "list" | "compact">("grid");
+  const fetchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastInFlightKeyRef = useRef<string>("");
+  const didInitRef = useRef(false);
+  const skipNextFilterFetchRef = useRef(false);
   const [trackMessage, setTrackMessage] = useState<{
     text: string;
     isError?: boolean;
@@ -197,25 +264,54 @@ export default function ExplorePage() {
   const fetchJobs = async (
     overrideQuery?: string,
     overrideLocation?: string,
-    overridePage?: number
+    overridePage?: number,
+    overrideCountry?: JobCountry,
+    overrideSource?: string
   ) => {
+    const q = overrideQuery !== undefined ? overrideQuery : query;
+    const loc = overrideLocation !== undefined ? overrideLocation : location;
+    const activePage = overridePage !== undefined ? overridePage : page;
+    const activeCountry = overrideCountry !== undefined ? overrideCountry : country;
+    const activeSource = overrideSource !== undefined ? overrideSource : sourceFilter;
+    const params: Record<string, string | number | boolean> = {
+      country: activeCountry,
+      india_only: activeCountry === "in",
+      sort_by: sortBy,
+      match_roles: myRolesOnly,
+      active_only: true,
+      page: activePage,
+      page_size: 20,
+    };
+    if (q.trim()) params.query = q.trim();
+    if (loc.trim()) params.location = loc.trim();
+    if (activeSource) params.source = activeSource;
+    if (remoteOnly) params.remote = true;
+    if (workplaceType !== "ALL") params.workplace_type = workplaceType;
+    if (postedWithin !== "all") params.posted_within = postedWithin;
+    if (roleTrack !== "all") params.role_track = roleTrack;
+    if (industryFilter !== "all") params.industry = industryFilter;
+    if (employmentType !== "all") params.employment_type = employmentType;
+    if (activeCountry === "us" && usState !== "ALL") params.us_state = usState;
+    const salNum = Number(minSalary.replace(/[^\d.]/g, ""));
+    if (minSalary.trim() && Number.isFinite(salNum) && salNum > 0) params.min_salary = salNum;
+
+    const reqKey = JSON.stringify(params);
+    if (lastInFlightKeyRef.current === reqKey && abortRef.current && !abortRef.current.signal.aborted) {
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    lastInFlightKeyRef.current = reqKey;
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     try {
-      const q = overrideQuery !== undefined ? overrideQuery : query;
-      const loc = overrideLocation !== undefined ? overrideLocation : location;
-      const activePage = overridePage !== undefined ? overridePage : page;
-      const params: Record<string, string | number | boolean> = {
-        sort_by: sortBy,
-        match_roles: myRolesOnly,
-        page: activePage,
-        page_size: 20,
-      };
-      if (q.trim()) params.query = q.trim();
-      if (loc.trim()) params.location = loc.trim();
-      if (sourceFilter) params.source = sourceFilter;
-      if (remoteOnly) params.remote = true;
-
-      const res = await apiClient.get("/jobs/search", { params });
+      const res = await apiClient.get("/jobs/search", {
+        params,
+        signal: controller.signal,
+      });
+      if (seq !== fetchSeqRef.current) return;
       const payload = res.data.data || {};
       const list: ExploreJob[] = payload.jobs || [];
       const roles: string[] = payload.target_roles || [];
@@ -226,11 +322,15 @@ export default function ExplorePage() {
         setPage(payload.page);
       }
       setJobs(list);
+      setTrackMessage((prev) => (prev?.isError ? null : prev));
       setSelected((prev) => (prev ? list.find((j) => j.job_id === prev.job_id) || null : null));
     } catch (err: unknown) {
+      if (axios.isCancel(err) || seq !== fetchSeqRef.current) return;
+      const axiosErr = err as { code?: string; response?: { status?: number; data?: { detail?: string; message?: string } }; message?: string };
+      if (axiosErr?.code === "ERR_CANCELED") return;
       setJobs([]);
+      setTotalJobs(0);
       setSelected(null);
-      const axiosErr = err as { response?: { status?: number; data?: { detail?: string; message?: string } }; message?: string };
       const detail = axiosErr?.response?.data?.detail || axiosErr?.response?.data?.message;
       const status = axiosErr?.response?.status;
       const message = axiosErr?.response
@@ -243,24 +343,59 @@ export default function ExplorePage() {
         isError: true,
       });
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (!initialized && typeof window !== "undefined") {
-      const sp = new URLSearchParams(window.location.search);
-      const q = sp.get("query") || "";
-      const loc = sp.get("location") || "";
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!didInitRef.current) {
+      didInitRef.current = true;
+      const sp = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const q = sp?.get("query") || "";
+      const loc = sp?.get("location") || "";
+      const rawCountry = (sp?.get("country") || "").toLowerCase();
+      const initialCountry: JobCountry =
+        rawCountry === "us" || rawCountry === "usa" ? "us" : "in";
       if (q) setQuery(q);
       if (loc) setLocation(loc);
+      if (initialCountry !== country) setCountry(initialCountry);
       setInitialized(true);
-      fetchJobs(q, loc, 1);
+      fetchJobs(q, loc, 1, initialCountry);
+      return;
+    }
+    if (skipNextFilterFetchRef.current) {
+      skipNextFilterFetchRef.current = false;
       return;
     }
     setPage(1);
     fetchJobs(undefined, undefined, 1);
-  }, [sortBy, remoteOnly, sourceFilter, myRolesOnly]);
+  }, [sortBy, remoteOnly, sourceFilter, myRolesOnly, workplaceType, postedWithin, roleTrack, industryFilter, employmentType, usState]);
+
+  const handleCountryChange = (nextCountry: JobCountry) => {
+    if (nextCountry === country) return;
+    if (sourceFilter !== "" || usState !== "ALL") {
+      skipNextFilterFetchRef.current = true;
+      if (sourceFilter !== "") setSourceFilter("");
+      if (usState !== "ALL") setUsState("ALL");
+    }
+    setCountry(nextCountry);
+    setLocation("");
+    setPage(1);
+    setJobs([]);
+    setTotalJobs(0);
+    setTotalPages(1);
+    setSelected(null);
+    setTrackMessage(null);
+    fetchJobs(undefined, "", 1, nextCountry, "");
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -276,18 +411,20 @@ export default function ExplorePage() {
 
   const handleSyncLive = async () => {
     setSyncing(true);
+    const countryLabel = country === "us" ? "USA" : "India";
     try {
-      const syncParams = query.trim() ? { query: query.trim() } : undefined;
+      const syncParams: Record<string, string> = { country };
+      if (query.trim()) syncParams.query = query.trim();
       const res = await apiClient.post("/jobs/sync", null, {
         params: syncParams,
       });
       const inserted = res.data?.data?.inserted ?? 0;
-      await fetchJobs();
+      await fetchJobs(undefined, undefined, 1, country);
       setTrackMessage({
         text:
           inserted > 0
-            ? `Synced ${inserted} new India job${inserted === 1 ? "" : "s"} across portals.`
-            : "India portals are up to date — no new duplicates added.",
+            ? `Synced ${inserted} new ${countryLabel} job${inserted === 1 ? "" : "s"} across portals.`
+            : `${countryLabel} portals are up to date — no new duplicates added.`,
       });
       setTimeout(() => setTrackMessage(null), 4000);
     } catch {
@@ -439,6 +576,13 @@ export default function ExplorePage() {
   };
 
   const handleApplyRedirect = (job: ExploreJob) => {
+    if (job.availability_status === "CLOSED" || job.availability_status === "EXPIRED") {
+      setTrackMessage({
+        text: job.availability_status === "EXPIRED" ? "This job's application deadline has passed." : "This job is no longer accepting applications.",
+        isError: true,
+      });
+      return;
+    }
     void logViewedJob(job, "Visited", true);
     const payload: PendingApplyJob = {
       job_id: job.job_id,
@@ -484,14 +628,57 @@ export default function ExplorePage() {
     }
   };
 
+  const countryLabel = country === "us" ? "USA" : "India";
+  const sourceOptions = country === "us" ? USA_SOURCE_OPTIONS : INDIA_SOURCE_OPTIONS;
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Explore India Jobs"
-        badge={<Badge variant="indigo">{totalJobs} India Roles</Badge>}
-        description="India-only jobs aggregated across Naukri, LinkedIn, Indeed, Foundit, Adzuna, Jooble, Greenhouse & Lever with posting time and guided apply tracking."
+        title={`Explore ${countryLabel} Jobs`}
+        badge={
+          <Badge variant="indigo">
+            {loading ? `Loading ${countryLabel}...` : `${totalJobs} ${countryLabel} Roles`}
+          </Badge>
+        }
+        description={
+          country === "us"
+            ? "USA technical & non-technical job listings aggregated via JSearch, Adzuna USA, and Jooble USA with posting time, match scoring, and guided apply tracking."
+            : "India-only jobs aggregated across Naukri, LinkedIn, Indeed, Foundit, Adzuna, Jooble, Greenhouse & Lever with posting time and guided apply tracking."
+        }
         actions={
           <>
+            <div
+              role="group"
+              aria-label="Select job market country"
+              className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 gap-1"
+            >
+              <button
+                type="button"
+                onClick={() => handleCountryChange("in")}
+                aria-pressed={country === "in"}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  country === "in"
+                    ? "bg-brand-indigo text-white shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                India
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCountryChange("us")}
+                aria-pressed={country === "us"}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  country === "us"
+                    ? "bg-brand-indigo text-white shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                USA
+              </button>
+            </div>
             <Link
               href="/resumes"
               title="Active Resume ATS Score (consistent across all companies)"
@@ -556,7 +743,7 @@ export default function ExplorePage() {
               loading={syncing}
             >
               <RefreshCw className={`w-4 h-4 ${syncing ? "hidden" : ""}`} />
-              {syncing ? "Syncing India Portals..." : "Sync Live India Jobs"}
+              {syncing ? `Syncing ${countryLabel} Portals...` : `Sync Live ${countryLabel} Jobs`}
             </Button>
           </>
         }
@@ -596,16 +783,11 @@ export default function ExplorePage() {
               onChange={(e) => setSourceFilter(e.target.value)}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-indigo/30"
             >
-              <option value="">All India Portals</option>
-              <option value="Naukri">Naukri</option>
-              <option value="LinkedIn">LinkedIn India</option>
-              <option value="Indeed">Indeed India</option>
-              <option value="Foundit">Foundit</option>
-              <option value="Adzuna">Adzuna India</option>
-              <option value="Jooble">Jooble India</option>
-              <option value="Greenhouse">Greenhouse ATS</option>
-              <option value="Lever">Lever ATS</option>
-              <option value="Company Career">Company Portals</option>
+              {sourceOptions.map((opt) => (
+                <option key={opt.value || "all"} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -638,6 +820,110 @@ export default function ExplorePage() {
             </Button>
           </div>
         </form>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Workplace type"
+            value={workplaceType}
+            onChange={(e) => setWorkplaceType(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+          >
+            <option value="ALL">Workplace: All</option>
+            <option value="REMOTE">Remote (All USA-Eligible)</option>
+            <option value="REMOTE_USA">Remote USA (Nationwide)</option>
+            <option value="REMOTE_US_STATE_RESTRICTED">Remote (State-Restricted)</option>
+            <option value="REMOTE_US_TIMEZONE_RESTRICTED">Remote (TZ-Restricted)</option>
+            <option value="REMOTE_GLOBAL">Remote (Global)</option>
+            <option value="HYBRID">Hybrid</option>
+            <option value="ONSITE">On-site</option>
+          </select>
+
+          <select
+            aria-label="Posted date"
+            value={postedWithin}
+            onChange={(e) => setPostedWithin(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+          >
+            <option value="all">Posted: Any</option>
+            <option value="today">Today</option>
+            <option value="7d">Last 7 days</option>
+            <option value="14d">Last 14 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="45d">Last 45 days</option>
+          </select>
+
+          <select
+            aria-label="Role track"
+            value={roleTrack}
+            onChange={(e) => setRoleTrack(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+          >
+            <option value="all">Track: All</option>
+            <option value="technical">Technical</option>
+            <option value="nontechnical">Non-technical</option>
+          </select>
+
+          <select
+            aria-label="Industry"
+            value={industryFilter}
+            onChange={(e) => setIndustryFilter(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+          >
+            <option value="all">Industry: All</option>
+            <option value="software">Software &amp; IT</option>
+            <option value="healthcare">Healthcare &amp; Nursing</option>
+            <option value="finance">Finance &amp; Accounting</option>
+            <option value="sales">Sales &amp; Marketing</option>
+            <option value="logistics">Logistics &amp; Supply Chain</option>
+            <option value="engineering">Engineering</option>
+            <option value="construction">Construction</option>
+            <option value="manufacturing">Manufacturing</option>
+            <option value="legal">Legal</option>
+            <option value="human resources">Human Resources</option>
+            <option value="education">Education</option>
+            <option value="hospitality">Hospitality</option>
+            <option value="retail">Retail</option>
+            <option value="government">Government</option>
+          </select>
+
+          <select
+            aria-label="Employment type"
+            value={employmentType}
+            onChange={(e) => setEmploymentType(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+          >
+            <option value="all">Type: All</option>
+            <option value="full-time">Full-time</option>
+            <option value="part-time">Part-time</option>
+            <option value="contract">Contract</option>
+            <option value="internship">Internship</option>
+          </select>
+
+          {country === "us" && (
+            <select
+              aria-label="US State"
+              value={usState}
+              onChange={(e) => setUsState(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+            >
+              <option value="ALL">State: All US</option>
+              {["AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"].map((st) => (
+                <option key={st} value={st}>{st}</option>
+              ))}
+            </select>
+          )}
+
+          <input
+            type="number"
+            min={0}
+            step={5000}
+            placeholder="Min Salary"
+            value={minSalary}
+            onChange={(e) => setMinSalary(e.target.value)}
+            aria-label="Minimum salary"
+            className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+          />
+        </div>
 
         <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -751,7 +1037,9 @@ export default function ExplorePage() {
               </>
             ) : (
               <span className="text-xs text-brand-muted">
-                Showing {jobs.length} of {totalJobs} matching India jobs
+                {loading
+                  ? `Loading ${countryLabel} jobs...`
+                  : `Showing ${jobs.length} of ${totalJobs} matching ${countryLabel} jobs`}
               </span>
             )}
           </div>
@@ -842,11 +1130,11 @@ export default function ExplorePage() {
         <EmptyState
           icon={<Compass className="w-6 h-6" />}
           title="No jobs match your current filters"
-          description="Try clearing your search filters or click Sync Live India Jobs to pull fresh opportunities."
+          description={`Try clearing your search filters or click Sync Live ${countryLabel} Jobs to pull fresh opportunities.`}
           action={
             <Button variant="outline" onClick={handleSyncLive}>
               <RefreshCw className="w-4 h-4" />
-              Sync Live India Jobs
+              Sync Live {countryLabel} Jobs
             </Button>
           }
         />
@@ -857,7 +1145,7 @@ export default function ExplorePage() {
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {jobs.map((job) => {
                 const isSelected = selected?.job_id === job.job_id;
-                const salaryLabel = formatInrSalary(job.salary_min, job.salary_max);
+                const salaryLabel = formatSalary(job.salary_min, job.salary_max, country);
                 const companyInitial = (job.company_name || "C").trim().charAt(0).toUpperCase();
                 const isApplied = appliedJobIds.has(job.job_id);
                 const isViewed = !isApplied && viewedJobIds.has(job.job_id);
@@ -937,9 +1225,31 @@ export default function ExplorePage() {
                             isSelected ? "text-indigo-100" : "text-brand-muted"
                           }`}
                         >
-                          <span>{job.is_remote ? "Remote" : "On-site"}</span>
+                          <span>
+                            {job.workplace_type === "HYBRID"
+                              ? "Hybrid"
+                              : job.workplace_type === "REMOTE_US_STATE_RESTRICTED"
+                              ? `Remote (${job.remote_state_restrictions || "State-Restricted"})`
+                              : job.workplace_type === "REMOTE_US_TIMEZONE_RESTRICTED"
+                              ? "Remote (TZ-Restricted)"
+                              : job.workplace_type === "REMOTE_GLOBAL"
+                              ? "Remote (Global)"
+                              : job.is_remote
+                              ? "Remote USA"
+                              : "On-site"}
+                          </span>
                           <span>&bull;</span>
-                          <span>{job.min_yoe > 0 ? `${job.min_yoe}+ yrs` : "Entry / Any"}</span>
+                          <span>
+                            {job.recency_bucket === "very_recent"
+                              ? "Very Recent (0-7d)"
+                              : job.recency_bucket === "recent"
+                              ? "Recent (8-14d)"
+                              : job.recency_bucket === "active"
+                              ? "Active (15-30d)"
+                              : job.recency_bucket === "older"
+                              ? "Older (31-45d)"
+                              : "Verified Active"}
+                          </span>
                           <span>&bull;</span>
                           <span className="truncate">{job.source_name}</span>
                         </div>
@@ -998,7 +1308,7 @@ export default function ExplorePage() {
             <div className="space-y-3">
               {jobs.map((job) => {
                 const isSelected = selected?.job_id === job.job_id;
-                const salaryLabel = formatInrSalary(job.salary_min, job.salary_max);
+                const salaryLabel = formatSalary(job.salary_min, job.salary_max, country);
                 const companyInitial = (job.company_name || "C").trim().charAt(0).toUpperCase();
                 const isApplied = appliedJobIds.has(job.job_id);
                 const isViewed = !isApplied && viewedJobIds.has(job.job_id);
@@ -1246,6 +1556,16 @@ export default function ExplorePage() {
               <div className="space-y-1.5 pr-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="indigo">{selected.source_name}</Badge>
+                  {selected.availability_status && (
+                    <Badge variant={selected.availability_status === "ACTIVE" ? "emerald" : "default"}>
+                      {selected.availability_status}
+                    </Badge>
+                  )}
+                  {selected.application_deadline && (
+                    <Badge variant="default">
+                      Deadline: {formatPostedTimestamp(selected.application_deadline)}
+                    </Badge>
+                  )}
                   {appliedJobIds.has(selected.job_id) && (
                     <Badge variant="emerald">Applied in Tracker</Badge>
                   )}

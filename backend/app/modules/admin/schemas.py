@@ -1,6 +1,6 @@
 """Admin Schemas (Phase 1 & 3 RBAC, Login, Students, Credits & Subscription Plans)"""
 from typing import List, Literal, Optional
-from pydantic import BaseModel, EmailStr, Field, UUID4
+from pydantic import BaseModel, EmailStr, Field, UUID4, field_validator
 
 
 class AdminLoginRequest(BaseModel):
@@ -22,8 +22,15 @@ class StudentProfileUpdateRequest(BaseModel):
 
 class AdminCreditGrantRequest(BaseModel):
     user_id: UUID4
-    amount: int = Field(..., ne=0, ge=-10000, le=10000)
+    amount: int = Field(..., ge=-10000, le=10000)
     reason: str = Field(default="Administrative credit adjustment", min_length=3, max_length=255)
+
+    @field_validator("amount")
+    @classmethod
+    def validate_nonzero_amount(cls, v: int) -> int:
+        if v == 0:
+            raise ValueError("Credit adjustment amount cannot be zero.")
+        return v
 
 
 class SubscriptionPlanCreateRequest(BaseModel):

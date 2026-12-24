@@ -217,7 +217,7 @@ async def verify_razorpay_payment(
     from datetime import datetime, timedelta
     from sqlalchemy import select
     from app.core.config import settings
-    from app.modules.billing.models import CreditBalance, CreditTransaction, Subscription, SubscriptionPlan
+    from app.modules.billing.models import Credit, CreditTransaction, Subscription, SubscriptionPlan
 
     expected = hmac.new(
         settings.RAZORPAY_KEY_SECRET.encode("utf-8"),
@@ -227,9 +227,10 @@ async def verify_razorpay_payment(
     if not hmac.compare_digest(expected, razorpay_signature):
         raise ValueError("Invalid Razorpay payment signature")
 
+    idempotency_key = f"razorpay_{razorpay_payment_id}"
     existing_tx = (
         await db.execute(
-            select(CreditTransaction).where(CreditTransaction.reference_id == razorpay_payment_id)
+            select(CreditTransaction).where(CreditTransaction.idempotency_key == idempotency_key)
         )
     ).scalar_one_or_none()
     if existing_tx:
@@ -238,39 +239,59 @@ async def verify_razorpay_payment(
     plan = (
         await db.execute(select(SubscriptionPlan).where(SubscriptionPlan.slug == plan_slug))
     ).scalar_one_or_none()
-    credits_to_add = plan.credits_quota if plan else 150
+    credits_to_add = int(plan.credits_quota) if plan else 150
+    now = datetime.utcnow()
 
-    balance = (
-        await db.execute(select(CreditBalance).where(CreditBalance.user_id == user_id))
+    credit = (
+        await db.execute(select(Credit).where(Credit.user_id == user_id).with_for_update())
     ).scalar_one_or_none()
-    if not balance:
-        balance = CreditBalance(user_id=user_id, available_credits=0)
-        db.add(balance)
-    balance.available_credits += credits_to_add
+    if not credit:
+        credit = Credit(
+            user_id=user_id,
+            balance=0,
+            lifetime_granted=0,
+            lifetime_consumed=0,
+            last_refill_at=now,
+        )
+        db.add(credit)
+        await db.flush()
+    credit.balance += credits_to_add
+    credit.lifetime_granted += credits_to_add
 
     db.add(
         CreditTransaction(
             user_id=user_id,
             amount=credits_to_add,
-            transaction_type="TOPUP",
-            reference_id=razorpay_payment_id,
-            description=f"Razorpay {plan.name if plan else plan_slug} plan purchase",
+            tx_type="REFILL",
+            reason=f"Razorpay {plan.name if plan else plan_slug} plan purchase",
+            idempotency_key=idempotency_key,
         )
     )
     if plan:
-        db.add(
-            Subscription(
-                user_id=user_id,
-                plan_id=plan.plan_id,
-                status="ACTIVE",
-                current_period_start=datetime.utcnow(),
-                current_period_end=datetime.utcnow() + timedelta(days=plan.duration_days),
+        slug_lower = (plan.slug or "").lower()
+        tier = "UNLIMITED" if "unlimited" in slug_lower else "PRO"
+        period_end = now + timedelta(days=int(plan.duration_days or 30))
+        sub = (
+            await db.execute(select(Subscription).where(Subscription.user_id == user_id))
+        ).scalar_one_or_none()
+        if sub:
+            sub.tier = tier
+            sub.status = "ACTIVE"
+            sub.current_period_end = period_end
+        else:
+            db.add(
+                Subscription(
+                    user_id=user_id,
+                    stripe_customer_id=f"razorpay_{user_id}",
+                    tier=tier,
+                    status="ACTIVE",
+                    current_period_end=period_end,
+                )
             )
-        )
     await db.commit()
     return {
         "verified": True,
         "payment_id": razorpay_payment_id,
         "credits_added": credits_to_add,
-        "available_credits": balance.available_credits,
+        "available_credits": credit.balance,
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { StarfieldBackground } from "@/components/ui/StarfieldBackground";
 import {
   motion,
@@ -33,7 +33,12 @@ const PORTALS = [
 
 export function ChaosToClaritySection() {
   const containerRef = useRef<HTMLDivElement>(null);
-  const prefersReduced = useReducedMotion();
+  const rawPrefersReduced = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReduced = hasMounted && Boolean(rawPrefersReduced);
 
   const { scrollYProgress } = useScroll({
     target: containerRef,

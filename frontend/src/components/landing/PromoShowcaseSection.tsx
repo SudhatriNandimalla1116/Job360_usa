@@ -31,7 +31,12 @@ export function PromoShowcaseSection() {
   const [activeLocation, setActiveLocation] = useState("Remote");
   const [showHeading, setShowHeading] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
-  const prefersReducedMotion = useReducedMotion() ?? false;
+  const rawPrefersReducedMotion = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReducedMotion = hasMounted && Boolean(rawPrefersReducedMotion);
 
   useEffect(() => {
     const checkMobile = () => setIsMobile(window.innerWidth < 1024);

@@ -82,8 +82,14 @@ export function OdometerNumber({
 }: OdometerNumberProps) {
   const ref = useRef<HTMLSpanElement>(null);
   const isInView = useInView(ref, { once: false, amount: 0.3 });
-  const prefersReducedMotion = useReducedMotion() ?? false;
+  const rawPrefersReducedMotion = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
   const [hasEntered, setHasEntered] = useState(false);
+
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReducedMotion = hasMounted && Boolean(rawPrefersReducedMotion);
 
   useEffect(() => {
     if (isInView) {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ScrollRevealText } from "@/components/ui/ScrollRevealText";
 
@@ -54,7 +54,12 @@ const FAQ_ITEMS: FaqItem[] = [
 
 export function FaqSection() {
   const [openIndex, setOpenIndex] = useState<number | null>(0);
-  const shouldReduceMotion = useReducedMotion();
+  const rawShouldReduceMotion = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const shouldReduceMotion = hasMounted && Boolean(rawShouldReduceMotion);
 
   const toggleItem = (idx: number) => {
     setOpenIndex((prev) => (prev === idx ? null : idx));

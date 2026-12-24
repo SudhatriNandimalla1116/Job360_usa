@@ -114,7 +114,7 @@ async def test_provider_fetchers_filter_non_india_and_keep_posted_at():
                 },
             )
         if "jooble.org" in url:
-            if b'"page": "2"' in request.content or b'"page":"2"' in request.content:
+            if b'"page": "1"' not in request.content and b'"page":"1"' not in request.content:
                 return httpx.Response(200, json={"jobs": []})
             return httpx.Response(
                 200,
@@ -227,9 +227,10 @@ async def test_job_service_sync_and_search_india_only():
             assert inserted_again == 0
 
         jobs = await JobService.search_jobs(db, user=user, query="Zomato")
-        assert len(jobs) == 1
-        assert jobs[0]["location"] == "Gurugram, India"
-        assert jobs[0]["posted_at"] == "2026-12-01T12:00:00"
+        synced_jobs = [j for j in jobs if j["source_url"] == "https://www.naukri.com/zomato-backend"]
+        assert len(synced_jobs) == 1
+        assert synced_jobs[0]["location"] == "Gurugram, India"
+        assert synced_jobs[0]["posted_at"] == "2026-12-01T12:00:00"
 
     await engine.dispose()
 
@@ -344,8 +345,10 @@ async def test_pagination_auto_expiry_and_throttled_sync():
         page2 = await JobService.search_jobs_paginated(
             db, user=user, page=2, page_size=4, auto_sync_if_low=False
         )
-        assert page1["total"] == 10
-        assert page1["total_pages"] == 3
+        from app.modules.jobs.service import SEED_JOBS
+
+        assert page1["total"] == len(SEED_JOBS)
+        assert page1["total_pages"] == (len(SEED_JOBS) + 3) // 4
         assert len(page1["jobs"]) == 4
         assert len(page2["jobs"]) == 4
         assert page1["jobs"][0]["job_id"] != page2["jobs"][0]["job_id"]
@@ -362,3 +365,462 @@ async def test_pagination_auto_expiry_and_throttled_sync():
             assert mocked_sync.await_count == 1
 
     await engine.dispose()
+
+
+def test_is_usa_job_filters_strictly():
+    from app.modules.jobs.aggregators import is_usa_job
+
+    assert is_usa_job("San Francisco, CA") is True
+    assert is_usa_job("Herndon, VA") is True
+    assert is_usa_job("Washington DC") is True
+    assert is_usa_job("Times Square, King County, USA") is True
+    assert is_usa_job("Indianapolis, IN, USA") is True
+    assert is_usa_job("Remote, Canada; Remote, India; Remote, United States") is True
+    assert is_usa_job("Remote (US Only)") is True
+    assert is_usa_job("Seattle, WA", country="US") is True
+
+    assert is_usa_job("Bengaluru, India") is False
+    assert is_usa_job("London, United Kingdom") is False
+    assert is_usa_job("Toronto, Canada") is False
+    assert is_usa_job("Toronto, CA", country="CA") is False
+    assert is_usa_job("Berlin, Germany") is False
+    assert is_usa_job("Remote") is False
+    assert is_usa_job("") is False
+
+
+@pytest.mark.asyncio
+async def test_usa_fetchers_sync_and_country_search():
+    from app.modules.jobs.aggregators import fetch_adzuna_usa, fetch_jooble_usa
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "adzuna.com/v1/api/jobs/us/search/1" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "adz-1",
+                            "title": "Senior Python Engineer",
+                            "description": "FastAPI in Austin",
+                            "created": "2026-12-01T10:00:00Z",
+                            "redirect_url": "https://www.adzuna.com/land/ad/1",
+                            "salary_min": 140000,
+                            "salary_max": 180000,
+                            "company": {"display_name": "Acme US"},
+                            "location": {"display_name": "Austin, Travis County"},
+                        }
+                    ]
+                },
+            )
+        if "jooble.org" in url:
+            if b'"page": 1' not in request.content and b'"page":1' not in request.content:
+                return httpx.Response(200, json={"jobs": [], "totalCount": 1})
+            return httpx.Response(
+                200,
+                json={
+                    "totalCount": 2,
+                    "jobs": [
+                        {
+                            "id": "jbl-1",
+                            "title": "Full Stack Developer",
+                            "company": "OpenUS Corp",
+                            "location": "Herndon, VA",
+                            "snippet": "React & Python",
+                            "updated": "2026-12-01T11:00:00Z",
+                            "link": "https://jooble.org/jdp/1",
+                            "source": "myworkdayjobs.com",
+                        },
+                        {
+                            "id": "jbl-2",
+                            "title": "UK Engineer",
+                            "company": "London Co",
+                            "location": "London, United Kingdom",
+                            "snippet": "UK role",
+                            "updated": "2026-12-01T11:00:00Z",
+                            "link": "https://jooble.org/jdp/2",
+                            "source": "example.co.uk",
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"results": [], "jobs": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adz = await fetch_adzuna_usa(client, "Python", "id", "key", max_pages=1)
+        jbl = await fetch_jooble_usa(client, "Full Stack", "key", max_pages=1)
+
+    assert len(adz) == 1
+    assert adz[0]["location"] == "Austin, Travis County, USA"
+    assert adz[0]["source_name"] == "Adzuna USA"
+
+    assert len(jbl) == 1
+    assert jbl[0]["location"] == "Herndon, VA, USA"
+    assert jbl[0]["source_name"] == "myworkdayjobs.com"
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async with session_maker() as db:
+        user = User(email="us_cand@example.com", password_hash="hashed")
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+
+        with patch(
+            "app.modules.jobs.service.collect_all_usa_jobs",
+            new=AsyncMock(return_value=adz + jbl),
+        ):
+            inserted = await JobService.sync_external_sources(db, query="Python", country="us")
+            assert inserted == 2
+            dup = await JobService.sync_external_sources(db, query="Python", country="us")
+            assert dup == 0
+
+        us_res = await JobService.search_jobs_paginated(
+            db, user=user, country="us", match_roles=False, auto_sync_if_low=False
+        )
+        in_res = await JobService.search_jobs_paginated(
+            db, user=user, country="in", match_roles=False, auto_sync_if_low=False
+        )
+        assert us_res["total"] == 2
+        assert all("USA" in j["location"] for j in us_res["jobs"])
+        assert in_res["total"] > 0
+        assert all("India" in j["location"] or "india" in j["location"].lower() for j in in_res["jobs"])
+
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_jsearch_usa_normalization_retry_remote_and_cross_provider_dedup():
+    from app.modules.jobs.aggregators import (
+        JSEARCH_NON_TECHNICAL_QUERIES,
+        JSEARCH_TECHNICAL_QUERIES,
+        fetch_jsearch_usa,
+        is_usa_job,
+    )
+
+    assert len(JSEARCH_TECHNICAL_QUERIES) == 12
+    assert len(JSEARCH_NON_TECHNICAL_QUERIES) == 12
+    assert is_usa_job("Remote", country="US", is_remote=True) is True
+    assert is_usa_job("Remote", title="Python Engineer (US Only)", is_remote=True) is True
+    assert is_usa_job("Remote", country="IN", is_remote=True) is False
+    assert is_usa_job("London, United Kingdom", country="GB", is_remote=False) is False
+
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "/search-v2" in str(request.url)
+        assert request.url.params["country"] == "us"
+        assert request.url.params["num_pages"] == "2"
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"}, text="Too many requests")
+        return httpx.Response(
+            200,
+            headers={"x-ratelimit-requests-remaining": "180"},
+            json={
+                "status": "OK",
+                "data": [
+                    {
+                        "job_id": "js-1",
+                        "job_title": "  <b>Senior Python   Engineer</b> ",
+                        "employer_name": "  Acme Corp  ",
+                        "job_publisher": "LinkedIn",
+                        "job_city": "San Francisco",
+                        "job_state": "CA",
+                        "job_country": "US",
+                        "job_is_remote": False,
+                        "job_min_salary": 60,
+                        "job_max_salary": 80,
+                        "job_salary_period": "HOUR",
+                        "job_apply_link": "https://www.linkedin.com/jobs/view/123",
+                        "job_description": "<p>Python FastAPI</p>",
+                        "job_posted_at_datetime_utc": "2026-12-20T10:00:00Z",
+                    },
+                    {
+                        "job_id": "js-2",
+                        "job_title": "Remote HR Specialist",
+                        "employer_name": "PeopleFirst Inc",
+                        "job_publisher": "Indeed",
+                        "job_city": "",
+                        "job_state": "",
+                        "job_country": "US",
+                        "job_is_remote": True,
+                        "job_apply_link": "https://www.indeed.com/viewjob?jk=abc",
+                        "job_description": "Remote US HR role",
+                        "job_posted_at_datetime_utc": "2026-12-21T10:00:00Z",
+                    },
+                    {
+                        "job_id": "js-3",
+                        "job_title": "Mumbai Developer",
+                        "employer_name": "IndiaCo",
+                        "job_publisher": "Naukri",
+                        "job_city": "Mumbai",
+                        "job_state": "MH",
+                        "job_country": "IN",
+                        "job_apply_link": "https://www.naukri.com/job/1",
+                        "job_description": "India only",
+                    },
+                ],
+            },
+        )
+
+    stats = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        items = await fetch_jsearch_usa(
+            client,
+            "Python Developer",
+            "dummy_test_key",
+            num_pages=2,
+            max_retries=2,
+            stats=stats,
+            category="Python",
+        )
+
+    assert attempts["count"] == 2
+    assert stats["rate_limit_errors"] == 1
+    assert stats["ratelimit_remaining"] == 180
+    assert stats["skipped_non_usa"] == 1
+    assert len(items) == 2
+    assert items[0]["title"] == "Senior Python Engineer"
+    assert items[0]["company"] == "Acme Corp"
+    assert items[0]["location"] == "San Francisco, CA, USA"
+    assert items[0]["salary_min"] == 60 * 2080
+    assert items[0]["salary_max"] == 80 * 2080
+    assert items[1]["location"] == "Remote, USA"
+    assert items[1]["is_remote"] is True
+
+    # Cross-provider deduplication: same job already saved from Adzuna/Jooble (with slight loc format diff)
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sm = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with sm() as db:
+        first_ins = await JobService.persist_job_items(
+            db,
+            [
+                {
+                    "company": "Acme Corp",
+                    "title": "Senior Python Engineer",
+                    "location": "San Francisco, CA, United States",
+                    "source_name": "Adzuna USA",
+                    "source_type": "API",
+                    "source_url": "https://www.adzuna.com/land/ad/999",
+                    "description": "Python role",
+                }
+            ],
+            country_code="us",
+        )
+        assert first_ins == 1
+        dedup_stats = {}
+        second_ins = await JobService.persist_job_items(db, items, country_code="us", stats=dedup_stats)
+        assert second_ins == 1  # only Remote HR Specialist is new
+        assert dedup_stats["duplicates_skipped"] == 1
+    await engine.dispose()
+
+    # Quota exhaustion stops immediately without retrying
+    def quota_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text='{"message":"You have exceeded the MONTHLY quota for Requests"}')
+
+    q_stats = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(quota_handler)) as client:
+        q_items = await fetch_jsearch_usa(client, "Cloud", "dummy_key", stats=q_stats)
+    assert q_items == []
+    assert q_stats["quota_exhausted"] is True
+    assert q_stats["requests_made"] == 1
+
+
+@pytest.mark.asyncio
+async def test_jooble_usa_state_salary_pagination_dedup_and_quota():
+    import json
+    from unittest.mock import patch as mock_patch
+    from app.modules.jobs.aggregators import (
+        JOOBLE_USA_CATEGORY_QUERIES,
+        JOOBLE_USA_LOCATIONS,
+        _parse_jooble_salary,
+        collect_jooble_usa_jobs,
+        fetch_jooble_usa,
+        is_usa_job,
+    )
+
+    assert len(JOOBLE_USA_CATEGORY_QUERIES) >= 10
+    assert "United States" in JOOBLE_USA_LOCATIONS
+    assert "New York, NY" in JOOBLE_USA_LOCATIONS
+
+    # US state names & strict rejection
+    assert is_usa_job("Texas") is True
+    assert is_usa_job("California") is True
+    assert is_usa_job("Remote", title="Python Engineer", description="Must reside in United States", is_remote=True) is True
+    assert is_usa_job("London, Ontario") is False
+    assert is_usa_job("Bengaluru, India") is False
+    assert is_usa_job("Remote") is False
+
+    # Salary parsing
+    assert _parse_jooble_salary("$255k - $405k") == (255000.0, 405000.0)
+    assert _parse_jooble_salary("$122.43k - $224.5k") == (122430.0, 224500.0)
+    assert _parse_jooble_salary("$45 - $60 per hour") == (45 * 2080.0, 60 * 2080.0)
+    assert _parse_jooble_salary("Up to $180k") == (None, 180000.0)
+    assert _parse_jooble_salary("£50k - £70k") == (None, None)
+
+    # Multi-page fetch with normalization, US filtering, and dedup
+    seen_payloads = []
+
+    def paged_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append(body)
+        if body["page"] == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "totalCount": 3,
+                    "jobs": [
+                        {
+                            "id": "101",
+                            "title": "  <b>AI Engineer</b> ",
+                            "company": " OpenAI  ",
+                            "location": "Texas",
+                            "salary": "$200k - $300k",
+                            "snippet": "<p>Build LLM agents</p>",
+                            "source": "jobsbylevel.com",
+                            "link": "https://jooble.org/jdp/101?ref=a",
+                            "updated": "2026-12-20T10:00:00Z",
+                        },
+                        {
+                            "id": "102",
+                            "title": "UK Backend Dev",
+                            "company": "UKCo",
+                            "location": "London, United Kingdom",
+                            "snippet": "UK role",
+                            "source": "uk.example",
+                            "link": "https://jooble.org/jdp/102",
+                        },
+                    ],
+                },
+            )
+        if body["page"] == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "totalCount": 3,
+                    "jobs": [
+                        {
+                            "id": "101",  # duplicate across pages
+                            "title": "AI Engineer",
+                            "company": "OpenAI",
+                            "location": "Texas",
+                            "snippet": "Dup",
+                            "source": "jobsbylevel.com",
+                            "link": "https://jooble.org/jdp/101?ref=b",
+                        },
+                        {
+                            "id": "103",
+                            "title": "Remote Cloud Engineer",
+                            "company": "CloudInc",
+                            "location": "Remote",
+                            "snippet": "Remote position open to United States candidates",
+                            "source": "boards.greenhouse.io",
+                            "link": "https://jooble.org/jdp/103",
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"totalCount": 3, "jobs": []})
+
+    stats = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(paged_handler)) as client:
+        items = await fetch_jooble_usa(
+            client,
+            "AI Engineer",
+            "secret_jooble_key_123",
+            max_pages=3,
+            location="Texas",
+            results_per_page=2,
+            request_delay=0.0,
+            stats=stats,
+        )
+
+    assert len(seen_payloads) == 2
+    assert seen_payloads[0]["location"] == "Texas"
+    assert len(items) == 2
+    assert items[0]["title"] == "AI Engineer"
+    assert items[0]["company"] == "OpenAI"
+    assert items[0]["location"] == "Texas, USA"
+    assert items[0]["salary_min"] == 200000.0
+    assert items[0]["salary_max"] == 300000.0
+    assert items[1]["location"] == "Remote, USA"
+    assert items[1]["is_remote"] is True
+    assert stats["skipped_non_usa"] == 1
+    assert stats["skipped_duplicates"] == 1
+    assert stats["raw_fetched"] == 4
+
+    # Daily quota 429 stops immediately without retrying
+    quota_calls = {"n": 0}
+
+    def quota_handler(request: httpx.Request) -> httpx.Response:
+        quota_calls["n"] += 1
+        return httpx.Response(
+            429,
+            headers={"retry-after": "59976"},
+            text='{"errorCode":5,"statusCode":429,"message":"Daily request limit exceeded"}',
+        )
+
+    q_stats = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(quota_handler)) as client:
+        q_items = await fetch_jooble_usa(
+            client, "Data Scientist", "secret_jooble_key_123", max_pages=3, request_delay=0.0, stats=q_stats
+        )
+    assert q_items == []
+    assert quota_calls["n"] == 1
+    assert q_stats["quota_exhausted"] is True
+    assert q_stats["retry_after_seconds"] == 59976
+
+    # Batch collector respects max_requests budget and deduplicates across queries
+    with mock_patch(
+        "app.modules.jobs.aggregators.fetch_jooble_usa",
+        new=AsyncMock(return_value=[items[0]]),
+    ) as mocked_fetch:
+        batch_stats = {}
+        batch = await collect_jooble_usa_jobs(
+            api_key="dummy",
+            queries=[("AI", "AI Engineer"), ("ML", "ML Engineer")],
+            locations=["United States"],
+            max_pages_per_query=1,
+            request_delay=0.0,
+            max_requests=2,
+            stats=batch_stats,
+        )
+    assert len(batch) == 1
+    assert mocked_fetch.await_count == 2
+    assert batch_stats["query_results"][1]["skipped_duplicates"] == 1
+
+    # skip_keys prevents re-fetching previously completed query/location pairs
+    with mock_patch(
+        "app.modules.jobs.aggregators.fetch_jooble_usa",
+        new=AsyncMock(return_value=[items[0]]),
+    ) as mocked_skip_fetch:
+        skip_stats = {}
+        skip_batch = await collect_jooble_usa_jobs(
+            api_key="dummy",
+            queries=[("AI", "AI Engineer"), ("ML", "ML Engineer")],
+            locations=["United States"],
+            max_pages_per_query=1,
+            request_delay=0.0,
+            max_requests=2,
+            stats=skip_stats,
+            skip_keys={"ai engineer|united states"},
+        )
+    assert len(skip_batch) == 1
+    assert mocked_skip_fetch.await_count == 1
+    assert skip_stats["skipped_checkpoint"] == 1
+
+    # Full sync plan includes all 21 categories x 17 locations
+    from sync_jooble_usa import build_jooble_plan
+
+    full_plan_p1 = build_jooble_plan(max_pages=1)
+    assert len(full_plan_p1) == len(JOOBLE_USA_CATEGORY_QUERIES) * len(JOOBLE_USA_LOCATIONS)
+    assert {t["category"] for t in full_plan_p1} == {c for c, _ in JOOBLE_USA_CATEGORY_QUERIES}
+    assert {t["location"] for t in full_plan_p1} == set(JOOBLE_USA_LOCATIONS)
+    assert full_plan_p1[0]["location"] == "United States"
+    assert len(build_jooble_plan(max_pages=2)) == len(full_plan_p1) * 2

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   motion,
   MotionValue,
@@ -273,7 +273,12 @@ function JourneyNode({
  */
 export function JourneyPathSection() {
   const containerRef = useRef<HTMLDivElement>(null);
-  const prefersReducedMotion = useReducedMotion() ?? false;
+  const rawPrefersReducedMotion = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReducedMotion = hasMounted && Boolean(rawPrefersReducedMotion);
 
   const { scrollYProgress } = useScroll({
     target: containerRef,

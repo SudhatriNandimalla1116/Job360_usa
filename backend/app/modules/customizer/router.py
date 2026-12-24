@@ -40,7 +40,22 @@ from app.modules.jobs.models import Company, Job
 from app.modules.matching.service import MatchingService, compute_job_scores
 from app.modules.profiles.models import Education, Experience, Profile, Project
 from app.modules.resumes.models import Resume
-from app.modules.resumes.service import extract_job_title_from_text, extract_skills_from_text, skill_in_text
+from app.modules.resumes.service import (
+    compute_ats_structure_score,
+    extract_job_title_from_text,
+    extract_skills_from_text,
+    skill_in_text,
+)
+
+def _extract_required_yoe(title: str, description: str) -> int:
+    """Extract minimum required years of experience from a job title or description."""
+    text = f"{title} {description}"
+    match = re.search(r"\b(\d{1,2})\s*(?:\+|-\s*\d{1,2}|to\s*\d{1,2})?\s*(?:years?|yrs?)(?:\s+of)?\s+(?:exp|experience)\b", text, re.IGNORECASE)
+    if not match:
+        match = re.search(r"\b(\d{1,2})\s*\+\s*(?:years?|yrs?)\b", text, re.IGNORECASE)
+    if match:
+        return max(0, min(20, int(match.group(1))))
+    return 0
 
 router = APIRouter()
 
@@ -1270,7 +1285,7 @@ async def create_custom_job_for_customizer(
     resolved_yoe = (
         max(0, min(20, int(payload.min_yoe)))
         if payload.min_yoe and int(payload.min_yoe) > 0
-        else extract_required_yoe(clean_title, full_description)
+        else _extract_required_yoe(clean_title, full_description)
     )
     existing_job_res = await db.execute(
         select(Job).where(
@@ -1282,7 +1297,7 @@ async def create_custom_job_for_customizer(
     if job_obj:
         job_obj.description = full_description
         job_obj.is_remote = bool(payload.is_remote)
-        job_obj.min_yoe = max(0, int(payload.min_yoe or 0))
+        job_obj.min_yoe = resolved_yoe
         if payload.source_url and payload.source_url.strip():
             job_obj.source_url = payload.source_url.strip()
     else:
@@ -1293,7 +1308,7 @@ async def create_custom_job_for_customizer(
             description=full_description,
             location=clean_location,
             is_remote=bool(payload.is_remote),
-            min_yoe=max(0, int(payload.min_yoe or 0)),
+            min_yoe=resolved_yoe,
             source_url=(payload.source_url or "").strip() or f"https://www.google.com/search?q={clean_company}+{clean_title}",
             source_platform="Custom Job",
             created_by_user_id=current_user.user_id,

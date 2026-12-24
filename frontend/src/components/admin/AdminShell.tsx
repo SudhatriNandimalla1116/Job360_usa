@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Activity,
   Briefcase,
   Building2,
   CreditCard,
@@ -48,6 +49,7 @@ const NAV_GROUPS = [
     group: "PLATFORM",
     items: [
       { href: "/admin/jobs", label: "Job Fetcher", icon: Briefcase, exact: false },
+      { href: "/admin/usa-monitor", label: "USA Fetch Monitor", icon: Activity, exact: false },
       { href: "/admin/sync", label: "LWD Sync", icon: RefreshCw, exact: false },
     ],
   },

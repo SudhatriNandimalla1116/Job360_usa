@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion, useScroll, useTransform, useReducedMotion } from "framer-motion";
 
 interface ScrollRevealTextProps {
@@ -43,7 +43,12 @@ export function ScrollRevealText({
   highlightClassName = "text-indigo-400 font-semibold",
   className = "",
 }: ScrollRevealTextProps) {
-  const prefersReduced = useReducedMotion();
+  const rawPrefersReduced = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReduced = hasMounted && Boolean(rawPrefersReduced);
   const containerRef = useRef<HTMLDivElement>(null);
   const { scrollYProgress } = useScroll({
     target: containerRef,

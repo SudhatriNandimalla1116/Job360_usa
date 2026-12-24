@@ -19,7 +19,10 @@ def _send_smtp_sync(
     body_text: str,
     body_html: str | None = None,
 ) -> None:
-    sender = settings.SMTP_USER or settings.SENDER_EMAIL
+    smtp_host = (settings.SMTP_HOST or "").strip()
+    smtp_user = (settings.SMTP_USER or "").strip()
+    smtp_password = (settings.SMTP_PASSWORD or "").strip()
+    sender = smtp_user or (settings.SENDER_EMAIL or "").strip()
 
     msg = EmailMessage()
     msg["Subject"] = subject
@@ -33,16 +36,16 @@ def _send_smtp_sync(
         msg.add_alternative(body_html, subtype="html")
 
     if settings.SMTP_PORT == 465:
-        with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
-            if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+        with smtplib.SMTP_SSL(smtp_host, settings.SMTP_PORT, timeout=15) as server:
+            if smtp_user and smtp_password:
+                server.login(smtp_user, smtp_password)
             server.send_message(msg)
     else:
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+        with smtplib.SMTP(smtp_host, settings.SMTP_PORT, timeout=15) as server:
             if settings.SMTP_USE_TLS:
                 server.starttls()
-            if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+            if smtp_user and smtp_password:
+                server.login(smtp_user, smtp_password)
             server.send_message(msg)
 
 
@@ -56,13 +59,17 @@ async def _deliver_email(
     raise_on_failure: bool = True,
 ) -> bool:
     """Deliver a transactional email via configured SMTP or SendGrid."""
-    smtp_host, _, smtp_user, smtp_password, _ = _normalized_smtp_config()
+    smtp_host = (settings.SMTP_HOST or "").strip()
+    smtp_user = (settings.SMTP_USER or "").strip()
+    smtp_password = (settings.SMTP_PASSWORD or "").strip()
     sendgrid_key = (settings.SENDGRID_API_KEY or "").strip()
     sender_email = (settings.SENDER_EMAIL or "").strip()
 
     if smtp_host and smtp_user and smtp_password:
         try:
-            await asyncio.to_thread(_send_smtp_sync, to_email, subject, body_text, body_html)
+            await asyncio.to_thread(
+                _send_smtp_sync, to_email, subject, body_text, body_html
+            )
             logger.info(f"Email '{subject}' delivered via SMTP ({smtp_host}) to {to_email}")
             return True
         except Exception as exc:

@@ -1,12 +1,15 @@
 """Admin Governance & Telemetry Router (Module 9)"""
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
+import hashlib
+from pathlib import Path
 import time
 from typing import Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select, text
+from fastapi.responses import FileResponse
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -60,16 +63,6 @@ def _check_admin_login_rate_limit(client_ip: str) -> None:
             detail="Too many login attempts. Please wait 15 minutes and try again.",
         )
     bucket.append(now)
-
-
-async def require_admin(current_user: User = Depends(get_current_user)) -> User:
-    """Enforce ADMIN role on all protected admin routes."""
-    if current_user.role != "ADMIN":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Administrator privileges required.",
-        )
-    return current_user
 
 
 async def _record_audit(
@@ -2139,3 +2132,66 @@ async def trigger_lwd_sync(
             "duration_ms": sync_log.duration_ms,
         }
     )
+
+
+@router.get("/usa-monitor")
+async def get_usa_fetch_monitor(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Return scheduler health, freshness policy, DB totals, and per-provider USA fetch telemetry."""
+    from app.modules.jobs.usa_sync_service import usa_scheduler
+
+    snapshot = await usa_scheduler.get_monitor_snapshot(db)
+    return standard_success_response(snapshot)
+
+
+@router.post("/usa-monitor/sync/{provider}")
+async def trigger_usa_provider_sync(
+    provider: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Trigger a locked, single-provider USA job sync (never exposes credentials)."""
+    from app.modules.jobs.usa_sync_service import PROVIDER_MAP, usa_scheduler
+
+    key = provider.strip().lower()
+    if key not in PROVIDER_MAP:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown provider: {provider}")
+    result = await usa_scheduler.run_provider_sync(key, trigger="MANUAL")
+    await _record_audit(
+        db,
+        user_id=admin.user_id,
+        action="USA_PROVIDER_SYNC",
+        resource=f"usa_provider:{key}",
+        details={
+            "status": result.get("status"),
+            "inserted": result.get("inserted", 0),
+            "updated": result.get("updated", 0),
+            "duplicates_skipped": result.get("duplicates_skipped", 0),
+        },
+        ip_address=request.client.host if request.client else None,
+    )
+    return standard_success_response(result)
+
+
+@router.post("/usa-monitor/sync-all")
+async def trigger_usa_all_sync(
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Trigger a combined USA sync across all eligible providers (respects locks & cooldowns)."""
+    from app.modules.jobs.usa_sync_service import usa_scheduler
+
+    result = await usa_scheduler.run_all_providers(trigger="MANUAL")
+    await _record_audit(
+        db,
+        user_id=admin.user_id,
+        action="USA_ALL_SYNC",
+        resource="usa_providers:all",
+        details={"status": result.get("status"), "providers": len(result.get("results", []))},
+        ip_address=request.client.host if request.client else None,
+    )
+    return standard_success_response(result)

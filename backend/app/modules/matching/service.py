@@ -1,6 +1,8 @@
 """AI Job Matching & Tri-Score Engine (Module 4 - PDF Section 10.3)"""
 import asyncio
-from collections import Counter
+from collections import Counter, OrderedDict
+import hashlib
+from typing import NamedTuple
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
@@ -377,6 +379,61 @@ def _skill_weight(skill: str, is_explicit: bool) -> float:
     return base if is_explicit else base * 0.5
 
 
+class _CacheInfo(NamedTuple):
+    hits: int
+    misses: int
+    maxsize: int
+    currsize: int
+
+
+_SKILL_CACHE_MAXSIZE = 65536
+_SKILL_CACHE: "OrderedDict[bytes, Tuple[Tuple[str, ...], FrozenSet[str]]]" = OrderedDict()
+_SKILL_CACHE_HITS = 0
+_SKILL_CACHE_MISSES = 0
+
+
+def _skill_cache_key(job_title: str, job_description: str) -> bytes:
+    """Compact 16-byte BLAKE2b digest so the LRU cache avoids retaining multi-KB JD strings."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update((job_title or "").encode("utf-8", errors="ignore"))
+    h.update(b"\x00")
+    h.update((job_description or "").encode("utf-8", errors="ignore"))
+    return h.digest()
+
+
+def _cached_extract_job_skills(job_title: str, job_description: str) -> Tuple[Tuple[str, ...], FrozenSet[str]]:
+    global _SKILL_CACHE_HITS, _SKILL_CACHE_MISSES
+    key = _skill_cache_key(job_title, job_description)
+    cached = _SKILL_CACHE.get(key)
+    if cached is not None:
+        _SKILL_CACHE_HITS += 1
+        _SKILL_CACHE.move_to_end(key)
+        return cached
+    _SKILL_CACHE_MISSES += 1
+    jd_skills, explicit_jd_low = extract_job_skills_detailed(job_title, job_description)
+    result = (tuple(jd_skills), frozenset(explicit_jd_low))
+    _SKILL_CACHE[key] = result
+    _SKILL_CACHE.move_to_end(key)
+    while len(_SKILL_CACHE) > _SKILL_CACHE_MAXSIZE:
+        _SKILL_CACHE.popitem(last=False)
+    return result
+
+
+def _skill_cache_info() -> _CacheInfo:
+    return _CacheInfo(_SKILL_CACHE_HITS, _SKILL_CACHE_MISSES, _SKILL_CACHE_MAXSIZE, len(_SKILL_CACHE))
+
+
+def _skill_cache_clear() -> None:
+    global _SKILL_CACHE_HITS, _SKILL_CACHE_MISSES
+    _SKILL_CACHE.clear()
+    _SKILL_CACHE_HITS = 0
+    _SKILL_CACHE_MISSES = 0
+
+
+_cached_extract_job_skills.cache_info = _skill_cache_info  # type: ignore[attr-defined]
+_cached_extract_job_skills.cache_clear = _skill_cache_clear  # type: ignore[attr-defined]
+
+
 def compute_job_scores(
     job_title: str,
     job_description: str,
@@ -392,7 +449,8 @@ def compute_job_scores(
     ctx = candidate_context or build_candidate_match_context(
         profile, resume, precompute_lexical=not use_neural
     )
-    jd_skills, explicit_jd_low = extract_job_skills_detailed(job_title, job_description)
+    jd_skills_tuple, explicit_jd_low = _cached_extract_job_skills(job_title, job_description)
+    jd_skills = list(jd_skills_tuple)
     raw_text = ctx.raw_text
     candidate_skills = ctx.candidate_skills
     candidate_set = ctx.candidate_set
@@ -419,6 +477,7 @@ def compute_job_scores(
         s_skills = 75.0 if candidate_skills else 50.0
 
     # Experience fit (S_yoe)
+    resume_json = resume.parsed_json if resume and isinstance(resume.parsed_json, dict) else {}
     if resume and resume.raw_text:
         cand_yoe = float(extract_experience_from_text(resume.raw_text)["yoe"])
     elif resume and resume_json.get("experience_years") is not None:

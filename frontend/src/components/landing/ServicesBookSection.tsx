@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AnimatePresence,
@@ -289,7 +289,12 @@ const SPREADS: SpreadData[] = [
 
 export function ServicesBookSection() {
   const router = useRouter();
-  const prefersReduced = useReducedMotion();
+  const rawPrefersReduced = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReduced = hasMounted && Boolean(rawPrefersReduced);
   const sectionRef = useRef<HTMLElement>(null);
   // 0 = closed cover, 1..4 = open spreads
   const [activePage, setActivePage] = useState(0);

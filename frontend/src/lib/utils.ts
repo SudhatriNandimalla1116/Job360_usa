@@ -118,3 +118,11 @@ export function isValidEmail(value: string): boolean {
   const tld = labels[labels.length - 1];
   return /^[a-zA-Z]{2,}$/.test(tld);
 }
+
+/**
+ * Restrict post-auth redirect targets to same-origin relative paths (prevents open redirects).
+ */
+export function sanitizeNextPath(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/explore";
+  return raw;
+}
