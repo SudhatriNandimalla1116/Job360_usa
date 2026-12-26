@@ -156,10 +156,16 @@ def evaluate_deadline_and_text(
     return "ACTIVE", None
 
 
-async def revalidate_usa_deadlines(db: AsyncSession, *, include_india: bool = False) -> Dict[str, int]:
-    """Soft-update USA job statuses based on explicit deadlines & confirmed closed text (zero deletes)."""
+async def revalidate_usa_deadlines(
+    db: AsyncSession,
+    *,
+    include_india: bool = False,
+    batch_size: int = 500,
+) -> Dict[str, int]:
+    """Soft-update USA job statuses in safe keyset-paginated batches (zero deletes, low RAM)."""
     now = utcnow_naive()
-    rows = (await db.execute(select(Job))).scalars().all()
+    eff_batch = max(1, int(batch_size))
+    last_id = None
 
     checked = 0
     expired = 0
@@ -168,46 +174,58 @@ async def revalidate_usa_deadlines(db: AsyncSession, *, include_india: bool = Fa
     missing_deadlines = 0
     india_skipped = 0
 
-    for job in rows:
-        if not include_india and not is_usa_job(job.location or "", title=job.title or ""):
-            if is_india_job(job.location or "", title=job.title or ""):
-                india_skipped += 1
-            continue
-        checked += 1
-        job.last_validated_at = now
+    while True:
+        stmt = select(Job).order_by(Job.job_id.asc()).limit(eff_batch)
+        if last_id is not None:
+            stmt = stmt.where(Job.job_id > last_id)
+        batch = (await db.execute(stmt)).scalars().all()
+        if not batch:
+            break
+        last_id = batch[-1].job_id
 
-        if job.application_deadline is None:
-            parsed_dl = extract_deadline_from_text(job.description or "")
-            if parsed_dl is not None:
-                job.application_deadline = parsed_dl
-                deadlines_extracted += 1
-            else:
-                missing_deadlines += 1
+        for job in batch:
+            if not include_india and not is_usa_job(job.location or "", title=job.title or ""):
+                if is_india_job(job.location or "", title=job.title or ""):
+                    india_skipped += 1
+                continue
+            checked += 1
+            job.last_validated_at = now
 
-        # Don't reopen previously confirmed closed jobs automatically here
-        if job.availability_status == "CLOSED":
-            continue
+            if job.application_deadline is None:
+                parsed_dl = extract_deadline_from_text(job.description or "")
+                if parsed_dl is not None:
+                    job.application_deadline = parsed_dl
+                    deadlines_extracted += 1
+                else:
+                    missing_deadlines += 1
 
-        new_status, reason = evaluate_deadline_and_text(
-            title=job.title or "",
-            description=job.description or "",
-            deadline=job.application_deadline,
-            now=now,
-        )
-        if new_status == "EXPIRED":
-            job.availability_status = "EXPIRED"
-            job.status = "CLOSED"
-            job.closure_reason = reason
-            expired += 1
-        elif new_status == "CLOSED":
-            job.availability_status = "CLOSED"
-            job.status = "CLOSED"
-            job.closure_reason = reason
-            closed += 1
-        elif job.availability_status in (None, ""):
-            job.availability_status = "ACTIVE"
+            # Don't reopen previously confirmed closed jobs automatically here
+            if job.availability_status == "CLOSED":
+                continue
 
-    await db.commit()
+            new_status, reason = evaluate_deadline_and_text(
+                title=job.title or "",
+                description=job.description or "",
+                deadline=job.application_deadline,
+                now=now,
+            )
+            if new_status == "EXPIRED":
+                job.availability_status = "EXPIRED"
+                job.status = "CLOSED"
+                job.closure_reason = reason
+                expired += 1
+            elif new_status == "CLOSED":
+                job.availability_status = "CLOSED"
+                job.status = "CLOSED"
+                job.closure_reason = reason
+                closed += 1
+            elif job.availability_status in (None, ""):
+                job.availability_status = "ACTIVE"
+
+        await db.commit()
+        db.expunge_all()
+        await asyncio.sleep(0)
+
     stats = {
         "checked": checked,
         "expired": expired,

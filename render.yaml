@@ -3,7 +3,9 @@ services:
     name: job360-backend
     runtime: python
     rootDir: backend
-    plan: free
+    # Minimum 1 GB RAM recommended for ~100K USA jobs + background scheduler.
+    # Render free/starter plans are 512 MB; "standard" provides 2 GB RAM with no spin-down.
+    plan: standard
     buildCommand: pip install -r requirements-render.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /healthz
@@ -16,8 +18,14 @@ services:
         value: "false"
       - key: AUTO_INIT_DB
         value: "true"
+      - key: USA_SMARTRECRUITERS_ENABLED
+        value: "false"
       - key: JWT_SECRET_KEY
         generateValue: true
+      - key: DEFAULT_ADMIN_EMAIL
+        sync: false
+      - key: DEFAULT_ADMIN_PASSWORD
+        sync: false
       - key: ALLOWED_ORIGINS
         sync: false
       - key: DATABASE_URL

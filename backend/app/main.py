@@ -211,10 +211,33 @@ async def lifespan(app: FastAPI):
                         ("application_deadline", "TIMESTAMP"),
                         ("last_validated_at", "TIMESTAMP"),
                         ("closure_reason", "VARCHAR(255)"),
+                        ("first_seen_at", "TIMESTAMP"),
+                        ("last_seen_at", "TIMESTAMP"),
+                        ("workplace_type", "VARCHAR(40)"),
+                        ("remote_eligibility", "VARCHAR(120)"),
+                        ("remote_state_restrictions", "VARCHAR(200)"),
+                        ("remote_timezone_constraint", "VARCHAR(120)"),
+                        ("work_auth_requirement", "VARCHAR(200)"),
+                        ("canonical_url", "VARCHAR(1000)"),
+                        ("external_requisition_id", "VARCHAR(120)"),
+                        ("duplicate_group_id", "VARCHAR(64)"),
+                        ("duplicate_confidence", "NUMERIC(4, 3)"),
+                        ("duplicate_match_reason", "VARCHAR(120)"),
+                        ("recency_bucket", "VARCHAR(20)"),
                     ):
                         await conn.execute(
                             text(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {col_name} {col_def}")
                         )
+                    for idx_sql in (
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_first_seen_at ON jobs (first_seen_at)",
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_last_seen_at ON jobs (last_seen_at)",
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_workplace_type ON jobs (workplace_type)",
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_canonical_url ON jobs (canonical_url)",
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_external_requisition_id ON jobs (external_requisition_id)",
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_duplicate_group_id ON jobs (duplicate_group_id)",
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_recency_bucket ON jobs (recency_bucket)",
+                    ):
+                        await conn.execute(text(idx_sql))
                     await conn.execute(
                         text("ALTER TABLE candidate_privacy ADD COLUMN IF NOT EXISTS allow_resume_view BOOLEAN NOT NULL DEFAULT TRUE")
                     )

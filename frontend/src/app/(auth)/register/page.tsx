@@ -124,7 +124,7 @@ export default function RegisterPage() {
     } catch (err: any) {
       if (err.message === "Network Error" || err.code === "ERR_NETWORK") {
         setErrorMessage(
-          "Network Error: Unable to reach Job360 backend on port 8001. Please make sure the backend is running."
+          "Network Error: Unable to reach the Job360 backend API server. Please try again shortly."
         );
       } else {
         const detail = err.response?.data?.detail;

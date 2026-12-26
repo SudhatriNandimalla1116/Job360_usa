@@ -337,7 +337,7 @@ export default function ExplorePage() {
         ? detail
           ? `Backend error (${status}): ${detail}`
           : `Backend error (${status ?? "unknown"}): ${axiosErr?.message || "Request failed"}`
-        : "Unable to reach the backend server. Make sure uvicorn is running on port 8001.";
+        : "Unable to reach the backend API server. Please check your connection and try again.";
       setTrackMessage({
         text: message,
         isError: true,
@@ -429,7 +429,7 @@ export default function ExplorePage() {
       setTimeout(() => setTrackMessage(null), 4000);
     } catch {
       setTrackMessage({
-        text: "Failed to sync live jobs. Make sure the backend server is running on port 8001.",
+        text: "Failed to sync live jobs. Unable to reach the backend API server.",
         isError: true,
       });
     } finally {
