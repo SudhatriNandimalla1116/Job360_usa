@@ -93,7 +93,7 @@ function LoginForm() {
 
   const extractApiError = (err: any, fallback: string) => {
     if (err.message === "Network Error" || err.code === "ERR_NETWORK") {
-      return "Network Error: Unable to connect to backend on port 8000. Please make sure the backend service is running.";
+      return "Network Error: Unable to connect to backend on port 8001. Please make sure the backend service is running.";
     }
     return (
       err.response?.data?.error?.message ||

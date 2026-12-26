@@ -18,7 +18,6 @@ import {
   Sparkles,
   UserCircle,
   Settings,
-  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
@@ -29,8 +28,6 @@ const NAV_GROUPS = [
     label: "Discover & Apply",
     items: [
       { href: "/explore", label: "Explore Jobs", icon: Compass },
-      { href: "/recommendations", label: "USA ATS Matches", icon: Sparkles },
-      { href: "/latest-usa", label: "Latest USA Jobs", icon: Zap },
       { href: "/tracker", label: "Application Tracker", icon: Kanban },
       { href: "/agent", label: "Referral & Outreach", icon: TrendingUp },
     ],

@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     AUTO_INIT_DB: bool = True
 
     # CORS
-    ALLOWED_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    ALLOWED_ORIGINS: str = "http://localhost:3001,http://127.0.0.1:3001"
 
     # Database
     POSTGRES_USER: str = "job360_user"
