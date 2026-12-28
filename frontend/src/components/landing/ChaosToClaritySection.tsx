@@ -13,7 +13,7 @@ import {
 const PORTALS = [
   { name: "LinkedIn", x: "18%", y: "22%", delay: 0.05 },
   { name: "Dice", x: "7%", y: "26%", delay: 0.08 },
-  { name: "Naukri", x: "48%", y: "16%", delay: 0.1 },
+  { name: "USAJOBS", x: "48%", y: "16%", delay: 0.1 },
   { name: "Indeed", x: "76%", y: "24%", delay: 0.15 },
   { name: "Glassdoor", x: "13%", y: "43%", delay: 0.2 },
   { name: "ZipRecruiter", x: "6%", y: "60%", delay: 0.22 },
@@ -21,7 +21,7 @@ const PORTALS = [
   { name: "Hirist", x: "52%", y: "36%", delay: 0.3 },
   { name: "Wellfound", x: "68%", y: "42%", delay: 0.35 },
   { name: "Google Jobs", x: "86%", y: "48%", delay: 0.4 },
-  { name: "foundit", x: "23%", y: "67%", delay: 0.45 },
+  { name: "Greenhouse", x: "23%", y: "67%", delay: 0.45 },
   { name: "TimesJobs", x: "9%", y: "80%", delay: 0.48 },
   { name: "Instahyre", x: "38%", y: "58%", delay: 0.5 },
   { name: "Shine", x: "58%", y: "56%", delay: 0.55 },

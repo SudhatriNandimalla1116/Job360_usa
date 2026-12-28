@@ -9,7 +9,7 @@ import {
 
 const CHAOS_TABS = [
   { name: "LinkedIn", color: "bg-sky-500/20 border-sky-400/40 text-sky-300", x: -38, y: -22, r: -6 },
-  { name: "Naukri", color: "bg-blue-500/20 border-blue-400/40 text-blue-300", x: 34, y: -26, r: 5 },
+  { name: "USAJOBS", color: "bg-blue-500/20 border-blue-400/40 text-blue-300", x: 34, y: -26, r: 5 },
   { name: "Indeed", color: "bg-indigo-500/20 border-indigo-400/40 text-indigo-300", x: -46, y: 12, r: -4 },
   { name: "Glassdoor", color: "bg-emerald-500/20 border-emerald-400/40 text-emerald-300", x: 42, y: 10, r: 7 },
   { name: "Wellfound", color: "bg-rose-500/20 border-rose-400/40 text-rose-300", x: -12, y: 34, r: -3 },

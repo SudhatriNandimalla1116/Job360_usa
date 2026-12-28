@@ -26,7 +26,7 @@ from app.modules.resumes.service import (
 )
 
 
-_GENERIC_LOCATION_TOKENS = {"india", "pan india"}
+_GENERIC_LOCATION_TOKENS = {"usa", "united states", "us", "remote"}
 
 _NO_DEGREE_REQ_RE = re.compile(
     r"\b(?:no\s+(?:formal\s+)?degree\s+required|degree\s+(?:is\s+)?not\s+required|"

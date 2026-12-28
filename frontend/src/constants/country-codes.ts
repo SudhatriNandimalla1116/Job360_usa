@@ -4,7 +4,7 @@ export interface CountryCodeOption {
   dialCode: string;
 }
 
-export const DEFAULT_COUNTRY_ISO = "IN";
+export const DEFAULT_COUNTRY_ISO = "US";
 
 export const COUNTRY_CODES: CountryCodeOption[] = [
   { name: "Afghanistan", iso: "AF", dialCode: "+93" },
@@ -104,7 +104,6 @@ export const COUNTRY_CODES: CountryCodeOption[] = [
   { name: "Hong Kong", iso: "HK", dialCode: "+852" },
   { name: "Hungary", iso: "HU", dialCode: "+36" },
   { name: "Iceland", iso: "IS", dialCode: "+354" },
-  { name: "India", iso: "IN", dialCode: "+91" },
   { name: "Indonesia", iso: "ID", dialCode: "+62" },
   { name: "Iran", iso: "IR", dialCode: "+98" },
   { name: "Iraq", iso: "IQ", dialCode: "+964" },
@@ -273,7 +272,7 @@ export function getDialCodeForIso(iso: string): string {
   return (
     COUNTRY_CODES.find((c) => c.iso === iso)?.dialCode ||
     COUNTRY_CODES.find((c) => c.iso === DEFAULT_COUNTRY_ISO)?.dialCode ||
-    "+91"
+    "+1"
   );
 }
 
@@ -296,9 +295,6 @@ export function getPhoneValidationError(value: string, countryIso?: string): str
   }
   if (/^([0-9])\1{9}$/.test(cleaned) || INVALID_SEQUENTIAL_PHONES.has(cleaned)) {
     return "Please enter a real mobile number (cannot be all identical or sequential digits).";
-  }
-  if (countryIso === "IN" && !/^[6-9][0-9]{9}$/.test(cleaned)) {
-    return "Indian mobile numbers (+91) must be 10 digits starting with 6, 7, 8, or 9.";
   }
   if (cleaned.startsWith("0")) {
     return "Mobile number cannot start with 0.";

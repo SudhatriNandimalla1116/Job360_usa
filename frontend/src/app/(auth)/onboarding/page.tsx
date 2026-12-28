@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { apiClient } from "@/lib/api-client";
 import { sanitizeNextPath } from "@/lib/utils";
-import { INDIAN_LOCATIONS, JOB_FUNCTION_GROUPS } from "@/constants/job-options";
+import { US_LOCATIONS, JOB_FUNCTION_GROUPS } from "@/constants/job-options";
 
 const JOB_TYPES = ["Full-time", "Contract", "Part-time", "Internship"] as const;
 
@@ -66,7 +66,7 @@ function OnboardingWizard() {
     setSelectedLocations((prev) => prev.filter((item) => item !== loc));
   };
 
-  const filteredLocationOptions = INDIAN_LOCATIONS.filter((loc) => {
+  const filteredLocationOptions = US_LOCATIONS.filter((loc) => {
     const alreadySelected = selectedLocations.some(
       (s) => s.toLowerCase() === loc.toLowerCase()
     );
@@ -107,7 +107,7 @@ function OnboardingWizard() {
       await apiClient.post("/auth/onboarding/complete", {
         target_role: selectedRoles.join(", ") || "Software Engineer",
         yoe: parseFloat(yoe) || 0,
-        location: finalLocations.join(", ") || (openToRemote ? "Remote (India)" : "India"),
+        location: finalLocations.join(", ") || (openToRemote ? "Remote (USA)" : "United States"),
         remote_pref: openToRemote ? "REMOTE" : "HYBRID",
         resume_id: resumeId,
       });
@@ -400,7 +400,7 @@ function OnboardingWizard() {
                         }
                       }
                     }}
-                    placeholder="Search Indian city or type location (e.g. Bengaluru, Pune)"
+                    placeholder="Search US city or type location (e.g. Austin, TX, San Francisco, CA)"
                     className="w-full pl-9 pr-16 py-2.5 rounded-xl bg-slate-50/70 focus:bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-indigo/30 focus:border-brand-indigo"
                   />
                   {locationInput.trim() && (

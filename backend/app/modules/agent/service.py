@@ -232,7 +232,7 @@ class GrowthOutreachService:
                     "company_name": (company.name if company else None)
                     or job.company_name
                     or "Company",
-                    "location": job.location or "India",
+                    "location": job.location or "United States",
                     "status": app_row.status,
                     "description": clean_desc[:1200],
                     "matched_skills": matched[:8],

@@ -17,7 +17,7 @@ AUTOFILL_SYSTEM_PROMPT = """You are a precise resume parser. First determine if 
   "linkedin_url": "string or empty",
   "headline": "short professional title e.g. AI Engineer, or empty",
   "bio": "1-3 sentence professional summary if present, or empty",
-  "location": "city/country e.g. Bengaluru, India, or empty",
+  "location": "city/state e.g. Austin, TX, USA, or empty",
   "target_role": "primary role title, or empty",
   "yoe": 0.0,
   "skills": ["Skill1", "Skill2"],

@@ -31,7 +31,7 @@ export function formatPostedTimestamp(iso?: string | null): string {
   const diffDays = Math.floor(diffMs / 86400000);
 
   const tz = "Asia/Kolkata";
-  const timeStr = new Intl.DateTimeFormat("en-IN", {
+  const timeStr = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     hour: "numeric",
     minute: "2-digit",
@@ -59,7 +59,7 @@ export function formatPostedTimestamp(iso?: string | null): string {
     return `Yesterday, ${timeStr} IST`;
   }
 
-  const dayDate = new Intl.DateTimeFormat("en-IN", {
+  const dayDate = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     weekday: "short",
     day: "numeric",

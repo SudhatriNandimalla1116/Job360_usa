@@ -25,8 +25,8 @@ async def search_jobs(
     source: Optional[str] = Query(default=None),
     min_score: float = Query(default=0.0, ge=0.0, le=100.0),
     sort_by: str = Query(default="best_match"),
-    india_only: bool = Query(default=True),
-    country: Optional[str] = Query(default=None),
+    india_only: bool = Query(default=False),
+    country: Optional[str] = Query(default="us"),
     match_roles: bool = Query(default=True),
     active_only: bool = Query(default=True),
     workplace_type: Optional[str] = Query(default=None),
@@ -42,7 +42,7 @@ async def search_jobs(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Paginated job search supporting India ('in'), USA ('us'), or all ('all')."""
+    """Paginated USA-only job search."""
     data = await JobService.search_jobs_paginated(
         db=db,
         user=current_user,
@@ -74,11 +74,11 @@ async def search_jobs(
 @router.post("/sync")
 async def sync_jobs(
     query: Optional[str] = Query(default=None),
-    country: str = Query(default="in"),
+    country: str = Query(default="us"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Pull fresh India or USA listings from ATS feeds & configured aggregator APIs across user's roles."""
+    """Pull fresh USA listings from ATS feeds & configured aggregator APIs across user's roles."""
     target_roles = await JobService.get_user_target_roles(db, current_user)
     primary_query = (query or "").strip() or (target_roles[0] if target_roles else "Software Engineer")
     extra_queries = [] if (query and query.strip()) else target_roles[1:]
@@ -86,9 +86,9 @@ async def sync_jobs(
         db,
         query=primary_query,
         extra_queries=extra_queries,
-        country=country,
+        country="us",
     )
-    return standard_success_response({"inserted": inserted, "country": country})
+    return standard_success_response({"inserted": inserted, "country": "us"})
 
 
 @router.get("/latest-usa")

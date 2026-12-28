@@ -269,10 +269,18 @@ async def get_dashboard_overview(
     free_users = max(0, total_students - active_subs)
     conversion_rate = round((active_subs / total_students) * 100, 1) if total_students > 0 else 0.0
 
-    # Platform performance
-    total_jobs = (await db.execute(select(func.count(Job.job_id)))).scalar() or 0
+    # Platform performance (USA jobs only)
+    _usa_filter = or_(
+        Job.location.ilike("%usa%"),
+        Job.location.ilike("%united states%"),
+        Job.location.ilike("%u.s.%"),
+        Job.location.ilike("%, us%"),
+        Job.location.ilike("%remote%us%"),
+        Job.source_platform.ilike("%usa%"),
+    )
+    total_jobs = (await db.execute(select(func.count(Job.job_id)).where(_usa_filter))).scalar() or 0
     active_jobs = (
-        await db.execute(select(func.count(Job.job_id)).where(Job.status == "ACTIVE"))
+        await db.execute(select(func.count(Job.job_id)).where(Job.status == "ACTIVE", _usa_filter))
     ).scalar() or 0
     total_applications = (await db.execute(select(func.count(Application.app_id)))).scalar() or 0
     total_resumes = (await db.execute(select(func.count(Resume.resume_id)))).scalar() or 0
@@ -776,10 +784,20 @@ async def get_job_sources_health(
     _: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Retrieve job ingestion breakdown by source platform."""
+    """Retrieve USA job ingestion breakdown by source platform."""
+    _usa_filter = or_(
+        Job.location.ilike("%usa%"),
+        Job.location.ilike("%united states%"),
+        Job.location.ilike("%u.s.%"),
+        Job.location.ilike("%, us%"),
+        Job.location.ilike("%remote%us%"),
+        Job.source_platform.ilike("%usa%"),
+    )
     rows = (
         await db.execute(
-            select(Job.source_platform, func.count(Job.job_id)).group_by(Job.source_platform)
+            select(Job.source_platform, func.count(Job.job_id))
+            .where(_usa_filter)
+            .group_by(Job.source_platform)
         )
     ).all()
     sources = [
@@ -1635,8 +1653,17 @@ async def list_admin_jobs(
     _: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """List jobs with application counts and MD5 duplicate hash."""
-    q = select(Job)
+    """List USA jobs with application counts and MD5 duplicate hash."""
+    q = select(Job).where(
+        or_(
+            Job.location.ilike("%usa%"),
+            Job.location.ilike("%united states%"),
+            Job.location.ilike("%u.s.%"),
+            Job.location.ilike("%, us%"),
+            Job.location.ilike("%remote%us%"),
+            Job.source_platform.ilike("%usa%"),
+        )
+    )
     if search and search.strip():
         term = f"%{search.strip()}%"
         q = q.where(or_(Job.title.ilike(term), Job.company_name.ilike(term), Job.location.ilike(term)))

@@ -8,12 +8,12 @@ from app.modules.jobs.service import JobService
 
 async def _run_sync(query: str) -> int:
     async with AsyncSessionLocal() as db:
-        return await JobService.sync_external_sources(db, query=query)
+        return await JobService.sync_external_sources(db, query=query, country="us")
 
 
 @celery_app.task(name="tasks.ingest_external_job_feeds")
 def ingest_external_job_feeds(query: str = "Software Engineer"):
-    """Scheduled task to query India-focused external APIs and ATS feeds with deduplication."""
+    """Scheduled task to query USA-focused external APIs and ATS feeds with deduplication."""
     inserted = asyncio.run(_run_sync(query))
-    logger.info(f"India job ingestion finished for '{query}': {inserted} new jobs inserted.")
+    logger.info(f"USA job ingestion finished for '{query}': {inserted} new jobs inserted.")
     return {"query": query, "inserted": inserted}

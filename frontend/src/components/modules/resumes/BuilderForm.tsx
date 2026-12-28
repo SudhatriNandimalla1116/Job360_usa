@@ -370,7 +370,7 @@ export function BuilderForm({
               required
               value={form.personal.phone}
               onChange={(e) => updatePersonal("phone", e.target.value)}
-              placeholder="e.g., +91 9876543210"
+              placeholder="e.g., +1 5125550199"
               className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 ${
                 phoneErr
                   ? "border-rose-400 focus:ring-rose-500/25 focus:border-rose-500"
@@ -386,7 +386,7 @@ export function BuilderForm({
               type="text"
               value={form.personal.location}
               onChange={(e) => updatePersonal("location", e.target.value)}
-              placeholder="e.g., Bengaluru, India"
+              placeholder="e.g., Austin, TX, USA"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-indigo/25 focus:border-brand-indigo"
             />
           </div>
@@ -877,7 +877,7 @@ export function BuilderForm({
                     next[idx] = { ...ex, location: e.target.value };
                     onChange({ ...form, experience: next });
                   }}
-                  placeholder="Location (e.g., Bengaluru / Remote)"
+                  placeholder="Location (e.g., Seattle, WA / Remote)"
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
                 />
                 <textarea
@@ -1045,7 +1045,7 @@ export function BuilderForm({
                       next[idx] = { ...it, location: e.target.value };
                       onChange({ ...form, internships: next });
                     }}
-                    placeholder="Location (e.g., Remote / Pune)"
+                    placeholder="Location (e.g., Remote / Austin, TX)"
                     className="md:col-span-2 px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
                   />
                 </div>
@@ -1383,7 +1383,7 @@ export function BuilderForm({
                       next[idx] = { ...ac, title: e.target.value };
                       onChange({ ...form, achievements: next });
                     }}
-                    placeholder="Title (e.g., Smart India Hackathon Finalist)"
+                    placeholder="Title (e.g., Hackathon Finalist)"
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-sm"
                   />
                   <input

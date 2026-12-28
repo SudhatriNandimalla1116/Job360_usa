@@ -26,7 +26,7 @@ celery_app.autodiscover_tasks([
 ])
 
 celery_app.conf.beat_schedule = {
-    "sync-india-jobs-every-6-hours": {
+    "sync-usa-jobs-every-6-hours": {
         "task": "tasks.ingest_external_job_feeds",
         "schedule": 6 * 60 * 60,
         "args": ("Software Engineer",),

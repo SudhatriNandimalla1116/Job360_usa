@@ -134,7 +134,7 @@ export function StepSeeDifference({
   const [customJobError, setCustomJobError] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [newCompany, setNewCompany] = useState("");
-  const [newLocation, setNewLocation] = useState("Bengaluru, India");
+  const [newLocation, setNewLocation] = useState("San Francisco, CA, USA");
   const [newRemote, setNewRemote] = useState(false);
   const [newMinYoe, setNewMinYoe] = useState(0);
   const [newSkillsText, setNewSkillsText] = useState("");
@@ -275,7 +275,7 @@ export function StepSeeDifference({
               <input
                 value={newLocation}
                 onChange={(e) => setNewLocation(e.target.value)}
-                placeholder="e.g. Fort Meade, MD / Bengaluru"
+                placeholder="e.g. Austin, TX / Remote (USA)"
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-indigo/30"
               />
             </div>

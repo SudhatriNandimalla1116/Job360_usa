@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
 
-    # External Job Providers (India Aggregation)
+    # External Job Providers (USA Aggregation)
     ADZUNA_APP_ID: str = ""
     ADZUNA_APP_KEY: str = ""
     JOOBLE_API_KEY: str = ""
@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     SULEKHA_PUBLISHER_ID: str = ""
     SULEKHA_API_KEY_PARAM: str = "apikey"
     SULEKHA_API_KEY_HEADER: str = ""
-    JOB_SYNC_COUNTRY: str = "in"
+    JOB_SYNC_COUNTRY: str = "us"
 
     # Continuous USA Aggregation Scheduler & Freshness Policy
     USA_SYNC_SCHEDULER_ENABLED: bool = True

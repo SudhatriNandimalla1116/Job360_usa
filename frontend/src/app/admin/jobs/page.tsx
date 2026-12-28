@@ -213,7 +213,7 @@ export default function AdminJobsPage() {
               : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
           }`}
         >
-          1. All Jobs ({jobsTotal.toLocaleString("en-IN")})
+          1. All Jobs ({jobsTotal.toLocaleString("en-US")})
         </button>
         <button
           type="button"
@@ -235,7 +235,7 @@ export default function AdminJobsPage() {
               : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
           }`}
         >
-          3. Applications ({appsTotal.toLocaleString("en-IN")})
+          3. Applications ({appsTotal.toLocaleString("en-US")})
         </button>
       </div>
 
@@ -386,7 +386,7 @@ export default function AdminJobsPage() {
                 {jobsTotal === 0 ? 0 : (jobPage - 1) * jobLimit + 1}–
                 {Math.min(jobPage * jobLimit, jobsTotal)}
               </strong>{" "}
-              of <strong>{jobsTotal.toLocaleString("en-IN")}</strong> jobs
+              of <strong>{jobsTotal.toLocaleString("en-US")}</strong> jobs
             </div>
             <div className="flex items-center gap-2">
               <select
@@ -438,7 +438,7 @@ export default function AdminJobsPage() {
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-[11px] text-slate-500">Total Indexed Jobs</div>
               <div className="text-2xl font-extrabold text-[#4f46e5] mt-0.5">
-                {totalIndexed.toLocaleString("en-IN")}
+                {totalIndexed.toLocaleString("en-US")}
               </div>
             </div>
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
@@ -470,7 +470,7 @@ export default function AdminJobsPage() {
                   {filteredSources.map((src) => (
                     <tr key={src.source} className="hover:bg-slate-50/70">
                       <td className="px-3 py-2 font-semibold text-slate-900">{src.source}</td>
-                      <td className="px-3 py-2 font-bold">{src.job_count.toLocaleString("en-IN")}</td>
+                      <td className="px-3 py-2 font-bold">{src.job_count.toLocaleString("en-US")}</td>
                       <td className="px-3 py-2">
                         <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                           {src.status}
@@ -566,7 +566,7 @@ export default function AdminJobsPage() {
                         </span>
                       </td>
                       <td className="px-2.5 py-2 text-slate-500">
-                        {a.applied_at ? new Date(a.applied_at).toLocaleDateString("en-IN") : "—"}
+                        {a.applied_at ? new Date(a.applied_at).toLocaleDateString("en-US") : "—"}
                       </td>
                     </tr>
                   ))
@@ -583,7 +583,7 @@ export default function AdminJobsPage() {
                 {jobsTotal === 0 ? 0 : (jobPage - 1) * jobLimit + 1}–
                 {Math.min(jobPage * jobLimit, jobsTotal)}
               </strong>{" "}
-              of <strong>{jobsTotal.toLocaleString("en-IN")}</strong> jobs
+              of <strong>{jobsTotal.toLocaleString("en-US")}</strong> jobs
             </div>
             <div className="flex items-center gap-2">
               <select

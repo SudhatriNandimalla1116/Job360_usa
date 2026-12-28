@@ -29,7 +29,7 @@ export default function AdminCompaniesPage() {
   const [cDomain, setCDomain] = useState("");
   const [cIndustry, setCIndustry] = useState("Product & SaaS");
   const [cSize, setCSize] = useState("50-200 employees");
-  const [cLocation, setCLocation] = useState("Bengaluru");
+  const [cLocation, setCLocation] = useState("San Francisco, CA");
   const [busy, setBusy] = useState(false);
 
   const loadCompanies = async () => {
@@ -194,7 +194,7 @@ export default function AdminCompaniesPage() {
                     </td>
                     <td className="px-3 py-2.5 text-slate-700">{c.location}</td>
                     <td className="px-3 py-2.5 text-slate-500">
-                      {c.verified_at ? new Date(c.verified_at).toLocaleString("en-IN") : "Pending"}
+                      {c.verified_at ? new Date(c.verified_at).toLocaleString("en-US") : "Pending"}
                     </td>
                     <td className="px-3 py-2.5">
                       <span

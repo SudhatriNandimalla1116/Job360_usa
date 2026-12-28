@@ -13,7 +13,6 @@ from app.core.config import settings
 from app.core.logging import logger
 from app.modules.auth.models import User
 from app.modules.jobs.aggregators import (
-    collect_all_india_jobs,
     collect_all_usa_jobs,
     is_india_job,
     is_usa_job,
@@ -21,25 +20,16 @@ from app.modules.jobs.aggregators import (
 )
 
 
-def normalize_country(country: Optional[str], india_only: bool = True) -> str:
-    """Normalize country filter parameter into 'in', 'us', or 'all'."""
-    raw = (country or "").strip().lower()
-    if raw in ("us", "usa", "united states", "united_states", "united-states"):
-        return "us"
-    if raw in ("in", "ind", "india"):
-        return "in"
-    if raw in ("all", "global", "any"):
-        return "all"
-    return "in" if india_only else "all"
+def normalize_country(country: Optional[str], india_only: bool = False) -> str:
+    """Job360 USA supports the United States market exclusively ('us')."""
+    return "us"
 
 
 def matches_country(country_code: str, location: str, title: str = "", description: str = "") -> bool:
-    """Check whether a job matches the requested country scope."""
-    if country_code == "in":
-        return is_india_job(location, title, description)
-    if country_code == "us":
-        return is_usa_job(location, title=title, description=description)
-    return True
+    """Enforce strict USA-only matching (rejects India/non-USA listings)."""
+    if is_india_job(location, title, description):
+        return False
+    return is_usa_job(location, title=title, description=description)
 
 
 _DIRECT_ATS_FEED_NAMES = frozenset(
@@ -648,9 +638,9 @@ class JobService:
         return closed
 
     @staticmethod
-    async def _maybe_sync_on_demand(db: AsyncSession, sync_query: str, country: str = "in") -> int:
-        """Run a throttled live fetch for a rare/new role or search query (15-min cooldown)."""
-        country_code = normalize_country(country, india_only=True)
+    async def _maybe_sync_on_demand(db: AsyncSession, sync_query: str, country: str = "us") -> int:
+        """Run a throttled live USA fetch for a rare/new role or search query (15-min cooldown)."""
+        country_code = "us"
         key = f"{country_code}:{(sync_query or 'software engineer').strip().lower()}"
         now = datetime.utcnow()
         last = _RECENT_SYNC_CACHE.get(key)
@@ -663,48 +653,8 @@ class JobService:
 
     @staticmethod
     async def ensure_seed_jobs(db: AsyncSession) -> None:
-        first_seed = SEED_JOBS[0]
-        last_seed = SEED_JOBS[-1]
-        first_hash = make_dedup_hash(first_seed["company"], first_seed["title"], first_seed["location"])
-        last_hash = make_dedup_hash(last_seed["company"], last_seed["title"], last_seed["location"])
-        existing_first = await db.execute(select(Job.job_id).where(Job.deduplication_hash == first_hash).limit(1))
-        existing_last = await db.execute(select(Job.job_id).where(Job.deduplication_hash == last_hash).limit(1))
-        if existing_first.scalar_one_or_none() is not None and existing_last.scalar_one_or_none() is not None:
-            return
-
-        now = datetime.utcnow()
-        added = 0
-        for item in SEED_JOBS:
-            company = await _get_or_create_company(db, item["company"], item["domain"], item["industry"])
-            source = await _get_or_create_source(db, item["source_name"], item["source_type"])
-            d_hash = make_dedup_hash(item["company"], item["title"], item["location"])
-            dup = await db.execute(select(Job).where(Job.deduplication_hash == d_hash))
-            if dup.scalar_one_or_none():
-                continue
-
-            hours_ago = int(item.get("posted_hours_ago", 2))
-            job = Job(
-                company_id=company.company_id,
-                source_id=source.source_id,
-                title=item["title"],
-                company_name=item["company"],
-                description=item["description"],
-                location=item["location"],
-                is_remote=item["is_remote"],
-                min_yoe=item["min_yoe"],
-                salary_min=item["salary_min"],
-                salary_max=item["salary_max"],
-                source_url=item["source_url"],
-                source_platform=item["source_name"],
-                deduplication_hash=d_hash,
-                status="ACTIVE",
-                posted_at=now - timedelta(hours=hours_ago),
-                synced_at=now,
-            )
-            db.add(job)
-            added += 1
-        if added:
-            await db.commit()
+        """Disabled in Job360 USA: India seed jobs must never be auto-inserted."""
+        return
 
     @staticmethod
     async def persist_job_items(
@@ -741,7 +691,7 @@ class JobService:
         inserted = 0
         duplicates_skipped = 0
         country_skipped = 0
-        default_url = "https://www.adzuna.com" if country_code == "us" else "https://www.adzuna.in"
+        default_url = "https://www.adzuna.com"
 
         for item in items_to_insert:
             loc = (item.get("location") or "").strip()
@@ -813,12 +763,12 @@ class JobService:
         db: AsyncSession,
         query: str = "Software Engineer",
         extra_queries: Optional[List[str]] = None,
-        country: str = "in",
+        country: str = "us",
         max_pages: int = 2,
         max_queries: int = 3,
     ) -> int:
-        """Fetch live jobs for India ('in'), USA ('us'), or both ('all') across configured APIs."""
-        country_code = normalize_country(country, india_only=True)
+        """Fetch live USA jobs across configured APIs and ATS boards."""
+        country_code = "us"
         jsearch_key = (settings.JSEARCH_RAPIDAPI_KEY or os.getenv("JSEARCH_RAPIDAPI_KEY", "")).strip()
         adzuna_id = (settings.ADZUNA_APP_ID or os.getenv("ADZUNA_APP_ID", "")).strip()
         adzuna_key = (settings.ADZUNA_APP_KEY or os.getenv("ADZUNA_APP_KEY", "")).strip()
@@ -834,25 +784,15 @@ class JobService:
 
         items_to_insert: List[Dict[str, Any]] = []
         for idx, q in enumerate(queries_to_run[: max(1, max_queries)]):
-            if country_code in ("in", "all"):
-                batch_in = await collect_all_india_jobs(
-                    query=q,
-                    jsearch_key=jsearch_key,
-                    adzuna_app_id=adzuna_id,
-                    adzuna_app_key=adzuna_key,
-                    jooble_key=jooble_key,
-                )
-                items_to_insert.extend(batch_in)
-            if country_code in ("us", "all"):
-                batch_us = await collect_all_usa_jobs(
-                    query=q,
-                    adzuna_app_id=adzuna_id,
-                    adzuna_app_key=adzuna_key,
-                    jooble_key=jooble_key,
-                    jsearch_key=jsearch_key,
-                    max_pages=max_pages,
-                )
-                items_to_insert.extend(batch_us)
+            batch_us = await collect_all_usa_jobs(
+                query=q,
+                adzuna_app_id=adzuna_id,
+                adzuna_app_key=adzuna_key,
+                jooble_key=jooble_key,
+                jsearch_key=jsearch_key,
+                max_pages=max_pages,
+            )
+            items_to_insert.extend(batch_us)
             if idx == 0 and not (jsearch_key or adzuna_id or jooble_key):
                 break
 
@@ -901,17 +841,6 @@ class JobService:
                     Job.source_platform.ilike("%usa%"),
                 )
             )
-        elif country == "in":
-            stmt = stmt.where(
-                or_(
-                    Job.location.ilike("%india%"),
-                    and_(
-                        ~Job.location.ilike("%, usa"),
-                        ~Job.location.ilike("%united states%"),
-                        ~Job.source_platform.ilike("%usa%"),
-                    ),
-                )
-            )
         if remote is True:
             stmt = stmt.where(Job.is_remote.is_(True))
         if location and location.strip():
@@ -932,8 +861,8 @@ class JobService:
         source_filter: Optional[str] = None,
         min_score: float = 0.0,
         sort_by: str = "best_match",
-        india_only: bool = True,
-        country: Optional[str] = None,
+        india_only: bool = False,
+        country: Optional[str] = "us",
         match_roles: bool = True,
         active_only: bool = True,
         workplace_type: Optional[str] = None,
@@ -1228,7 +1157,7 @@ class JobService:
         filtered = _filter_rows(rows)
 
         auto_synced = 0
-        if auto_sync_if_low and len(filtered) < 5 and not src_low and remote is not True and country_code in ("in", "us"):
+        if auto_sync_if_low and len(filtered) < 5 and not src_low and remote is not True:
             sync_term = (query or "").strip() or (target_roles[0] if target_roles else "Software Engineer")
             auto_synced = await JobService._maybe_sync_on_demand(db, sync_term, country=country_code)
             if auto_synced > 0:
@@ -1398,8 +1327,8 @@ class JobService:
         source_filter: Optional[str] = None,
         min_score: float = 0.0,
         sort_by: str = "best_match",
-        india_only: bool = True,
-        country: Optional[str] = None,
+        india_only: bool = False,
+        country: Optional[str] = "us",
         match_roles: bool = True,
     ) -> List[dict]:
         data = await JobService.search_jobs_paginated(

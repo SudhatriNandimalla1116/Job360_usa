@@ -34,7 +34,7 @@ import {
   parsePhoneWithCountryCode,
   sanitizePhoneDigits,
 } from "@/constants/country-codes";
-import { INDIAN_LOCATIONS, JOB_FUNCTION_GROUPS } from "@/constants/job-options";
+import { US_LOCATIONS, JOB_FUNCTION_GROUPS } from "@/constants/job-options";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 
@@ -179,7 +179,7 @@ export default function ProfilePage() {
 
   // Equal Employment & Privacy state
   const [eeo, setEeo] = useState<Record<string, string>>({
-    work_authorization: "Authorized to work in India",
+    work_authorization: "Authorized to work in the United States",
     gender: "Prefer not to say",
     veteran_status: "Prefer not to say",
     disability_status: "Prefer not to say",
@@ -224,7 +224,7 @@ export default function ProfilePage() {
     setSkillsList(data.skills || []);
     setEeo({
       work_authorization:
-        data.equal_employment?.work_authorization || "Authorized to work in India",
+        data.equal_employment?.work_authorization || "Authorized to work in the United States",
       gender: data.equal_employment?.gender || "Prefer not to say",
       veteran_status: data.equal_employment?.veteran_status || "Prefer not to say",
       disability_status:
@@ -419,7 +419,7 @@ export default function ProfilePage() {
     setSelectedLocations((prev) => prev.filter((i) => i !== loc));
   };
 
-  const filteredLocationOptions = INDIAN_LOCATIONS.filter((loc) => {
+  const filteredLocationOptions = US_LOCATIONS.filter((loc) => {
     const already = selectedLocations.some(
       (s) => s.toLowerCase() === loc.toLowerCase()
     );
@@ -442,7 +442,7 @@ export default function ProfilePage() {
 
       const res = await apiClient.put("/profiles/me", {
         target_role: selectedRoles.join(", ") || "Software Engineer",
-        location: finalLocations.join(", ") || "India",
+        location: finalLocations.join(", ") || "United States",
         yoe: parseFloat(yoe) || 0,
         remote_pref: remotePref,
       });
@@ -1131,7 +1131,7 @@ export default function ProfilePage() {
               {/* Preferred Locations */}
               <div className="space-y-2">
                 <label className="text-xs font-bold text-brand-slate block">
-                  Preferred Locations (India)
+                  Preferred Locations (USA)
                 </label>
                 {selectedLocations.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
@@ -1175,7 +1175,7 @@ export default function ProfilePage() {
                         }
                       }
                     }}
-                    placeholder="Search Indian city or type location (e.g. Bengaluru, Pune)"
+                    placeholder="Search US city or type location (e.g. Austin, TX, San Francisco, CA)"
                     className="w-full pl-9 pr-16 py-2.5 rounded-xl bg-slate-50/70 focus:bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-indigo/30 focus:border-brand-indigo"
                   />
                   {locationInput.trim() && (
@@ -1516,8 +1516,11 @@ export default function ProfilePage() {
                     }
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm"
                   >
-                    <option value="Authorized to work in India">
-                      Authorized to work in India
+                    <option value="Authorized to work in the United States">
+                      Authorized to work in the United States
+                    </option>
+                    <option value="US Citizen / Permanent Resident">
+                      US Citizen / Permanent Resident
                     </option>
                     <option value="Requires sponsorship">
                       Requires sponsorship
@@ -2097,7 +2100,7 @@ export default function ProfilePage() {
                     onChange={(e) =>
                       setExpForm({ ...expForm, location: e.target.value })
                     }
-                    placeholder="Bengaluru, India"
+                    placeholder="Austin, TX, USA"
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
                   />
                 </div>

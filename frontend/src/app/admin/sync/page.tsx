@@ -147,7 +147,7 @@ export default function AdminSyncPage() {
                 logs.map((log) => (
                   <tr key={log.sync_id}>
                     <td className="px-3 py-2 text-slate-600">
-                      {log.created_at ? new Date(log.created_at).toLocaleString("en-IN") : "—"}
+                      {log.created_at ? new Date(log.created_at).toLocaleString("en-US") : "—"}
                     </td>
                     <td className="px-3 py-2 font-semibold">{log.mode}</td>
                     <td className="px-3 py-2">{log.trigger_type}</td>

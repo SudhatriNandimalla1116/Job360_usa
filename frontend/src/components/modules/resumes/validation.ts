@@ -47,7 +47,7 @@ export function validateResumePhone(raw: string): string | null {
   if (!trimmed) return "Phone number is required.";
   const withoutPlusCode = trimmed.replace(/^\+[1-9][0-9]{0,3}[\s-]*/, "");
   const digitsOnly = withoutPlusCode.replace(/[\s-]/g, "");
-  const iso = trimmed.startsWith("+91") || !trimmed.startsWith("+") ? "IN" : undefined;
+  const iso = trimmed.startsWith("+1") || !trimmed.startsWith("+") ? "US" : undefined;
   return getPhoneValidationError(digitsOnly, iso);
 }
 

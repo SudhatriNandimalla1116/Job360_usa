@@ -160,7 +160,7 @@ export default function AdminUsaMonitorPage() {
         )}
 
         {data && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-[11px] font-semibold text-slate-500 uppercase flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> Scheduler
@@ -176,12 +176,6 @@ export default function AdminUsaMonitorPage() {
               <div className="text-[11px] font-semibold text-slate-500 uppercase">Active USA Jobs</div>
               <div className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
                 {data.totals.total_usa.toLocaleString()}
-              </div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="text-[11px] font-semibold text-slate-500 uppercase">India Preserved</div>
-              <div className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
-                {data.totals.total_india.toLocaleString()}
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">

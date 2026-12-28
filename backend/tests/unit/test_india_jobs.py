@@ -210,27 +210,29 @@ async def test_job_service_sync_and_search_india_only():
     ]
 
     async with session_maker() as db:
-        user = User(email="candidate@example.in", password_hash="hashed")
+        user = User(email="candidate@example.com", password_hash="hashed")
         db.add(user)
         await db.commit()
         await db.refresh(user)
 
         with patch(
-            "app.modules.jobs.service.collect_all_india_jobs",
+            "app.modules.jobs.service.collect_all_usa_jobs",
             new=AsyncMock(return_value=fake_collected),
         ):
-            inserted = await JobService.sync_external_sources(db, query="Backend")
+            # India job must be rejected, only USA job inserted (even if country="in" is passed)
+            inserted = await JobService.sync_external_sources(db, query="Backend", country="in")
             assert inserted == 1
 
             # Running again deduplicates
-            inserted_again = await JobService.sync_external_sources(db, query="Backend")
+            inserted_again = await JobService.sync_external_sources(db, query="Backend", country="us")
             assert inserted_again == 0
 
-        jobs = await JobService.search_jobs(db, user=user, query="Zomato")
-        synced_jobs = [j for j in jobs if j["source_url"] == "https://www.naukri.com/zomato-backend"]
-        assert len(synced_jobs) == 1
-        assert synced_jobs[0]["location"] == "Gurugram, India"
-        assert synced_jobs[0]["posted_at"] == "2026-12-01T12:00:00"
+        jobs = await JobService.search_jobs(db, user=user, query="ForeignCo")
+        assert len(jobs) == 1
+        assert jobs[0]["location"] == "New York, USA"
+        assert jobs[0]["posted_at"] == "2026-12-01T12:00:00"
+        india_jobs = await JobService.search_jobs(db, user=user, query="Zomato", country="in")
+        assert len(india_jobs) == 0
 
     await engine.dispose()
 
@@ -258,7 +260,37 @@ async def test_tracker_create_applied_and_move_status():
         await db.commit()
         await db.refresh(user)
 
+        # Seed jobs are disabled in Job360 USA; add two USA jobs directly for tracker verification
         await JobService.ensure_seed_jobs(db)
+        assert len(await JobService.search_jobs(db, user=user)) == 0
+        now_dt = datetime.utcnow()
+        db.add_all([
+            Job(
+                title="Senior Backend Engineer",
+                company_name="Acme US",
+                description="FastAPI Python USA",
+                location="Austin, TX, USA",
+                source_url="https://acme.example.com/jobs/1",
+                source_platform="Greenhouse ATS",
+                deduplication_hash="trackhash11111111111111111111111",
+                status="ACTIVE",
+                posted_at=now_dt,
+                synced_at=now_dt,
+            ),
+            Job(
+                title="Full-Stack Engineer",
+                company_name="Beta US",
+                description="Next.js TypeScript USA",
+                location="Seattle, WA, USA",
+                source_url="https://beta.example.com/jobs/2",
+                source_platform="Ashby ATS",
+                deduplication_hash="trackhash22222222222222222222222",
+                status="ACTIVE",
+                posted_at=now_dt - timedelta(hours=1),
+                synced_at=now_dt,
+            ),
+        ])
+        await db.commit()
         jobs = await JobService.search_jobs(db, user=user)
         target_job_id = jobs[0]["job_id"]
 
@@ -318,20 +350,36 @@ async def test_pagination_auto_expiry_and_throttled_sync():
         await db.commit()
         await db.refresh(user)
 
-        await JobService.ensure_seed_jobs(db)
+        # Seed jobs disabled in USA app; add 6 fresh USA jobs + 1 stale (>90d) job
+        now_dt = datetime.utcnow()
+        for idx in range(6):
+            db.add(
+                Job(
+                    title=f"Software Engineer {idx + 1}",
+                    company_name=f"USCorp{idx + 1}",
+                    description="Python FastAPI React",
+                    location="Austin, TX, USA",
+                    source_url=f"https://example.com/us/{idx + 1}",
+                    source_platform="Greenhouse ATS",
+                    deduplication_hash=f"freshhash{idx:023d}",
+                    status="ACTIVE",
+                    posted_at=now_dt - timedelta(hours=idx),
+                    synced_at=now_dt,
+                )
+            )
         # Add an old stale job (>90 days)
         db.add(
             Job(
                 title="Legacy Java Developer",
                 company_name="OldCorp",
                 description="Java",
-                location="Pune, India",
-                source_url="https://example.in/old",
-                source_platform="Naukri",
+                location="Dallas, TX, USA",
+                source_url="https://example.com/old",
+                source_platform="Greenhouse ATS",
                 deduplication_hash="oldhash123456789012345678901234",
                 status="ACTIVE",
-                posted_at=datetime.utcnow() - timedelta(days=100),
-                synced_at=datetime.utcnow() - timedelta(days=100),
+                posted_at=now_dt - timedelta(days=100),
+                synced_at=now_dt - timedelta(days=100),
             )
         )
         await db.commit()
@@ -345,12 +393,11 @@ async def test_pagination_auto_expiry_and_throttled_sync():
         page2 = await JobService.search_jobs_paginated(
             db, user=user, page=2, page_size=4, auto_sync_if_low=False
         )
-        from app.modules.jobs.service import SEED_JOBS
 
-        assert page1["total"] == len(SEED_JOBS)
-        assert page1["total_pages"] == (len(SEED_JOBS) + 3) // 4
+        assert page1["total"] == 6
+        assert page1["total_pages"] == 2
         assert len(page1["jobs"]) == 4
-        assert len(page2["jobs"]) == 4
+        assert len(page2["jobs"]) == 2
         assert page1["jobs"][0]["job_id"] != page2["jobs"][0]["job_id"]
 
         # Test throttled on-demand sync cooldown
@@ -486,8 +533,10 @@ async def test_usa_fetchers_sync_and_country_search():
         )
         assert us_res["total"] == 2
         assert all("USA" in j["location"] for j in us_res["jobs"])
-        assert in_res["total"] > 0
-        assert all("India" in j["location"] or "india" in j["location"].lower() for j in in_res["jobs"])
+        # Job360 USA forces USA-only even if country="in" is requested
+        assert in_res["country"] == "us"
+        assert in_res["total"] == 2
+        assert all("USA" in j["location"] for j in in_res["jobs"])
 
     await engine.dispose()
 

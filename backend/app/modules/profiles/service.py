@@ -54,7 +54,7 @@ class ProfileService:
                 user_id=user.user_id,
                 target_role="Software Engineer",
                 yoe=2.0,
-                location="India",
+                location="United States",
                 remote_pref="REMOTE",
                 skills=[],
                 equal_employment={},

@@ -82,21 +82,6 @@ interface ExploreJob {
   missing_skills: string[];
 }
 
-type JobCountry = "in" | "us";
-
-const INDIA_SOURCE_OPTIONS = [
-  { value: "", label: "All India Portals" },
-  { value: "Naukri", label: "Naukri" },
-  { value: "LinkedIn", label: "LinkedIn India" },
-  { value: "Indeed", label: "Indeed India" },
-  { value: "Foundit", label: "Foundit" },
-  { value: "Adzuna", label: "Adzuna India" },
-  { value: "Jooble", label: "Jooble India" },
-  { value: "Greenhouse", label: "Greenhouse ATS" },
-  { value: "Lever", label: "Lever ATS" },
-  { value: "Company Career", label: "Company Portals" },
-];
-
 const USA_SOURCE_OPTIONS = [
   { value: "", label: "All USA Portals" },
   { value: "usajobs", label: "USAJOBS" },
@@ -117,17 +102,11 @@ const USA_SOURCE_OPTIONS = [
 
 function formatSalary(
   min?: number | null,
-  max?: number | null,
-  country: JobCountry = "in"
+  max?: number | null
 ): string | null {
   const fmt = (val: number) => {
-    if (country === "us") {
-      if (val >= 1000) return `$${Math.round(val / 1000)}K`;
-      return `$${Math.round(val)}`;
-    }
-    if (val >= 100000) return `₹${(val / 100000).toFixed(val % 100000 === 0 ? 0 : 1)}L`;
-    if (val >= 1000) return `₹${Math.round(val / 1000)}K`;
-    return `₹${val}`;
+    if (val >= 1000) return `$${Math.round(val / 1000)}K`;
+    return `$${Math.round(val)}`;
   };
   if (min && max && max > min) return `${fmt(min)} - ${fmt(max)}`;
   if (min) return `${fmt(min)}+`;
@@ -143,7 +122,6 @@ export default function ExplorePage() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
-  const [country, setCountry] = useState<JobCountry>("in");
   const [query, setQuery] = useState("");
   const [location, setLocation] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -265,17 +243,15 @@ export default function ExplorePage() {
     overrideQuery?: string,
     overrideLocation?: string,
     overridePage?: number,
-    overrideCountry?: JobCountry,
     overrideSource?: string
   ) => {
     const q = overrideQuery !== undefined ? overrideQuery : query;
     const loc = overrideLocation !== undefined ? overrideLocation : location;
     const activePage = overridePage !== undefined ? overridePage : page;
-    const activeCountry = overrideCountry !== undefined ? overrideCountry : country;
     const activeSource = overrideSource !== undefined ? overrideSource : sourceFilter;
     const params: Record<string, string | number | boolean> = {
-      country: activeCountry,
-      india_only: activeCountry === "in",
+      country: "us",
+      india_only: false,
       sort_by: sortBy,
       match_roles: myRolesOnly,
       active_only: true,
@@ -291,7 +267,7 @@ export default function ExplorePage() {
     if (roleTrack !== "all") params.role_track = roleTrack;
     if (industryFilter !== "all") params.industry = industryFilter;
     if (employmentType !== "all") params.employment_type = employmentType;
-    if (activeCountry === "us" && usState !== "ALL") params.us_state = usState;
+    if (usState !== "ALL") params.us_state = usState;
     const salNum = Number(minSalary.replace(/[^\d.]/g, ""));
     if (minSalary.trim() && Number.isFinite(salNum) && salNum > 0) params.min_salary = salNum;
 
@@ -361,14 +337,10 @@ export default function ExplorePage() {
       const sp = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
       const q = sp?.get("query") || "";
       const loc = sp?.get("location") || "";
-      const rawCountry = (sp?.get("country") || "").toLowerCase();
-      const initialCountry: JobCountry =
-        rawCountry === "us" || rawCountry === "usa" ? "us" : "in";
       if (q) setQuery(q);
       if (loc) setLocation(loc);
-      if (initialCountry !== country) setCountry(initialCountry);
       setInitialized(true);
-      fetchJobs(q, loc, 1, initialCountry);
+      fetchJobs(q, loc, 1);
       return;
     }
     if (skipNextFilterFetchRef.current) {
@@ -378,24 +350,6 @@ export default function ExplorePage() {
     setPage(1);
     fetchJobs(undefined, undefined, 1);
   }, [sortBy, remoteOnly, sourceFilter, myRolesOnly, workplaceType, postedWithin, roleTrack, industryFilter, employmentType, usState]);
-
-  const handleCountryChange = (nextCountry: JobCountry) => {
-    if (nextCountry === country) return;
-    if (sourceFilter !== "" || usState !== "ALL") {
-      skipNextFilterFetchRef.current = true;
-      if (sourceFilter !== "") setSourceFilter("");
-      if (usState !== "ALL") setUsState("ALL");
-    }
-    setCountry(nextCountry);
-    setLocation("");
-    setPage(1);
-    setJobs([]);
-    setTotalJobs(0);
-    setTotalPages(1);
-    setSelected(null);
-    setTrackMessage(null);
-    fetchJobs(undefined, "", 1, nextCountry, "");
-  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -411,20 +365,19 @@ export default function ExplorePage() {
 
   const handleSyncLive = async () => {
     setSyncing(true);
-    const countryLabel = country === "us" ? "USA" : "India";
     try {
-      const syncParams: Record<string, string> = { country };
+      const syncParams: Record<string, string> = { country: "us" };
       if (query.trim()) syncParams.query = query.trim();
       const res = await apiClient.post("/jobs/sync", null, {
         params: syncParams,
       });
       const inserted = res.data?.data?.inserted ?? 0;
-      await fetchJobs(undefined, undefined, 1, country);
+      await fetchJobs(undefined, undefined, 1);
       setTrackMessage({
         text:
           inserted > 0
-            ? `Synced ${inserted} new ${countryLabel} job${inserted === 1 ? "" : "s"} across portals.`
-            : `${countryLabel} portals are up to date — no new duplicates added.`,
+            ? `Synced ${inserted} new USA job${inserted === 1 ? "" : "s"} across portals.`
+            : "USA portals are up to date — no new duplicates added.",
       });
       setTimeout(() => setTrackMessage(null), 4000);
     } catch {
@@ -628,57 +581,21 @@ export default function ExplorePage() {
     }
   };
 
-  const countryLabel = country === "us" ? "USA" : "India";
-  const sourceOptions = country === "us" ? USA_SOURCE_OPTIONS : INDIA_SOURCE_OPTIONS;
+  const countryLabel = "USA";
+  const sourceOptions = USA_SOURCE_OPTIONS;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`Explore ${countryLabel} Jobs`}
+        title="Explore USA Jobs"
         badge={
           <Badge variant="indigo">
-            {loading ? `Loading ${countryLabel}...` : `${totalJobs} ${countryLabel} Roles`}
+            {loading ? "Loading USA..." : `${totalJobs} USA Roles`}
           </Badge>
         }
-        description={
-          country === "us"
-            ? "USA technical & non-technical job listings aggregated via JSearch, Adzuna USA, and Jooble USA with posting time, match scoring, and guided apply tracking."
-            : "India-only jobs aggregated across Naukri, LinkedIn, Indeed, Foundit, Adzuna, Jooble, Greenhouse & Lever with posting time and guided apply tracking."
-        }
+        description="USA technical & non-technical job listings aggregated across Greenhouse, Ashby, Lever, Workday, USAJOBS, SmartRecruiters, JSearch, Adzuna USA, and Jooble USA with posting time, match scoring, and guided apply tracking."
         actions={
           <>
-            <div
-              role="group"
-              aria-label="Select job market country"
-              className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 gap-1"
-            >
-              <button
-                type="button"
-                onClick={() => handleCountryChange("in")}
-                aria-pressed={country === "in"}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  country === "in"
-                    ? "bg-brand-indigo text-white shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                India
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCountryChange("us")}
-                aria-pressed={country === "us"}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  country === "us"
-                    ? "bg-brand-indigo text-white shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                USA
-              </button>
-            </div>
             <Link
               href="/resumes"
               title="Active Resume ATS Score (consistent across all companies)"
@@ -899,19 +816,17 @@ export default function ExplorePage() {
             <option value="internship">Internship</option>
           </select>
 
-          {country === "us" && (
-            <select
-              aria-label="US State"
-              value={usState}
-              onChange={(e) => setUsState(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
-            >
-              <option value="ALL">State: All US</option>
-              {["AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"].map((st) => (
-                <option key={st} value={st}>{st}</option>
-              ))}
-            </select>
-          )}
+          <select
+            aria-label="US State"
+            value={usState}
+            onChange={(e) => setUsState(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white text-slate-700"
+          >
+            <option value="ALL">State: All US</option>
+            {["AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"].map((st) => (
+              <option key={st} value={st}>{st}</option>
+            ))}
+          </select>
 
           <input
             type="number"
@@ -1145,7 +1060,7 @@ export default function ExplorePage() {
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {jobs.map((job) => {
                 const isSelected = selected?.job_id === job.job_id;
-                const salaryLabel = formatSalary(job.salary_min, job.salary_max, country);
+                const salaryLabel = formatSalary(job.salary_min, job.salary_max);
                 const companyInitial = (job.company_name || "C").trim().charAt(0).toUpperCase();
                 const isApplied = appliedJobIds.has(job.job_id);
                 const isViewed = !isApplied && viewedJobIds.has(job.job_id);
@@ -1308,7 +1223,7 @@ export default function ExplorePage() {
             <div className="space-y-3">
               {jobs.map((job) => {
                 const isSelected = selected?.job_id === job.job_id;
-                const salaryLabel = formatSalary(job.salary_min, job.salary_max, country);
+                const salaryLabel = formatSalary(job.salary_min, job.salary_max);
                 const companyInitial = (job.company_name || "C").trim().charAt(0).toUpperCase();
                 const isApplied = appliedJobIds.has(job.job_id);
                 const isViewed = !isApplied && viewedJobIds.has(job.job_id);
