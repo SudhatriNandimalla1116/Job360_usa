@@ -1,6 +1,7 @@
 
 """Application Configuration Management with Pydantic v2 Settings"""
 from pathlib import Path
+from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,6 +18,7 @@ class Settings(BaseSettings):
     LWD_API_KEY: str = ""
     LWD_WEBHOOK_SECRET: str = ""
     AUTO_INIT_DB: bool = True
+    EXPOSE_API_DOCS: Optional[bool] = None
 
     # CORS
     ALLOWED_ORIGINS: str = "http://localhost:3001,http://127.0.0.1:3001"
@@ -36,10 +38,15 @@ class Settings(BaseSettings):
         if not isinstance(value, str):
             return value
         url = value.strip()
-        if url.startswith("postgres://"):
-            url = "postgresql+asyncpg://" + url[len("postgres://") :]
-        elif url.startswith("postgresql://"):
-            url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+        for prefix in (
+            "postgres://",
+            "postgresql://",
+            "postgresql+psycopg2://",
+            "postgresql+psycopg://",
+        ):
+            if url.startswith(prefix):
+                url = "postgresql+asyncpg://" + url[len(prefix) :]
+                break
         if url.startswith("postgresql+asyncpg://"):
             parsed = urlparse(url)
             if parsed.query:

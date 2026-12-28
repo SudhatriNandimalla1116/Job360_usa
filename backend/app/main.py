@@ -19,6 +19,16 @@ async def lifespan(app: FastAPI):
     """Lifecycle events for backend services."""
     setup_logging()
     logger.info("Initializing Job360 backend application services...")
+    if settings.ENVIRONMENT.strip().lower() == "production":
+        db_url_low = (settings.DATABASE_URL or "").lower()
+        if db_url_low.startswith("sqlite"):
+            logger.warning(
+                "PRODUCTION WARNING: DATABASE_URL is using SQLite. Set DATABASE_URL to your Render PostgreSQL URL."
+            )
+        elif "localhost" in db_url_low or "127.0.0.1" in db_url_low:
+            logger.warning(
+                "PRODUCTION WARNING: DATABASE_URL points to localhost/127.0.0.1. Set it to your Render PostgreSQL host."
+            )
     if settings.AUTO_INIT_DB:
         try:
             from sqlalchemy import text
@@ -433,8 +443,11 @@ async def lifespan(app: FastAPI):
         pass
 
 
-_expose_api_docs = not (
-    settings.ENVIRONMENT.strip().lower() == "production" and not settings.DEBUG
+_is_prod = settings.ENVIRONMENT.strip().lower() == "production"
+_expose_api_docs = (
+    bool(settings.EXPOSE_API_DOCS)
+    if settings.EXPOSE_API_DOCS is not None
+    else not (_is_prod and not settings.DEBUG)
 )
 
 app = FastAPI(
@@ -464,6 +477,27 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 # Mount API V1 Modular Routes
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)
+
+
+@app.get("/", tags=["System Telemetry"])
+async def root():
+    """Root service status endpoint."""
+    return {
+        "status": "ok",
+        "service": settings.PROJECT_NAME,
+        "version": "1.0.0",
+        "health": "/health",
+        "healthz": "/healthz",
+        "ready": "/readyz",
+        "api_prefix": settings.API_V1_STR,
+        "docs": "/docs" if _expose_api_docs else None,
+    }
+
+
+@app.get("/health", tags=["System Telemetry"])
+async def health_simple():
+    """Simple health check endpoint for Render and monitoring probes."""
+    return {"status": "ok", "service": settings.PROJECT_NAME}
 
 
 @app.get("/healthz", tags=["System Telemetry"])
