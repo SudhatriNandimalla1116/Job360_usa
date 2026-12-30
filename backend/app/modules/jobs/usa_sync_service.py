@@ -41,6 +41,7 @@ from app.modules.jobs.availability import (
     parse_deadline_utc,
     revalidate_usa_deadlines,
 )
+from app.modules.jobs.compaction import compact_job_description
 from app.modules.jobs.models import Company, Job, JobSource, JobSourceRef, UsaProviderSyncState
 from app.modules.jobs.quality import (
     canonicalize_application_url,
@@ -765,7 +766,11 @@ async def upsert_usa_jobs(
             if not getattr(matched_job, "duplicate_match_reason", None) or match_confidence > float(matched_job.duplicate_confidence or 0):
                 matched_job.duplicate_confidence = match_confidence
                 matched_job.duplicate_match_reason = match_reason
-            _record_source_ref(matched_job, source_url, prov_job_id, ext_req_id, match_reason, match_confidence)
+            # Store job_source_refs ONLY for genuinely secondary / cross-provider merges
+            is_secondary_provider = provider_label.strip().lower() != (matched_job.provider_name or "").strip().lower()
+            is_secondary_url = bool(norm_url) and norm_url != canonicalize_application_url(matched_job.source_url or "")
+            if is_secondary_provider or is_secondary_url:
+                _record_source_ref(matched_job, source_url, prov_job_id, ext_req_id, match_reason, match_confidence)
 
             was_closed = (matched_job.status == "CLOSED") or (matched_job.availability_status in ("CLOSED", "EXPIRED"))
             if was_closed:
@@ -842,10 +847,11 @@ async def upsert_usa_jobs(
                 by_provider_id[f"{incoming_provider_norm}|{prov_job_id}"] = matched_job
 
             changed = False
-            if desc and len(desc) >= 40 and desc != (matched_job.description or ""):
+            compact_desc = compact_job_description(title, desc or title) if desc else ""
+            if compact_desc and len(desc) >= 40 and compact_desc != (matched_job.description or ""):
                 # Only update description when substantially different (avoid whitespace churn)
-                if re.sub(r"\s+", " ", desc) != re.sub(r"\s+", " ", matched_job.description or ""):
-                    matched_job.description = desc
+                if re.sub(r"\s+", " ", compact_desc) != re.sub(r"\s+", " ", matched_job.description or ""):
+                    matched_job.description = compact_desc
                     changed = True
             if s_min is not None and matched_job.salary_min != s_min:
                 matched_job.salary_min = s_min
@@ -912,13 +918,14 @@ async def upsert_usa_jobs(
             now=now,
         )
         new_job_id = uuid.uuid4()
+        stored_desc = compact_job_description(title, desc or title)
         new_job = Job(
             job_id=new_job_id,
             company_id=company.company_id,
             source_id=source.source_id,
             title=title,
             company_name=comp_name,
-            description=desc or title,
+            description=stored_desc or title,
             location=loc,
             is_remote=is_rem,
             min_yoe=2,
@@ -956,7 +963,7 @@ async def upsert_usa_jobs(
             missing_checks=0,
         )
         pending_jobs.append(new_job)
-        _record_source_ref(new_job, source_url, prov_job_id, ext_req_id, "canonical_origin", 1.00)
+        # Primary origin is already stored on jobs (provider_name, provider_job_id, source_url)
         seen_active_job_ids.add(str(new_job_id))
         if prov_job_id:
             by_provider_id[f"{provider_label.lower()}|{prov_job_id}"] = new_job

@@ -197,7 +197,8 @@ async def test_6tier_dedup_source_refs_promo_skip_and_distinct_reqs():
         assert req1.duplicate_confidence is not None and float(req1.duplicate_confidence) >= 0.9
 
         refs = (await db.execute(select(JobSourceRef).where(JobSourceRef.job_id == req1.job_id))).scalars().all()
-        assert len(refs) == 2  # Both Jooble and Greenhouse references preserved!
+        assert len(refs) == 1  # Secondary Greenhouse cross-provider ref recorded (primary origin stays on Job)
+        assert refs[0].provider_name == "Greenhouse ATS"
 
         # Verify JobBoardHealth table is usable
         db.add(JobBoardHealth(board_key="greenhouse:acme", ats="greenhouse", slug="acme", status="OK", active_jobs=2))

@@ -239,9 +239,7 @@ async def lifespan(app: FastAPI):
                             text(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {col_name} {col_def}")
                         )
                     for idx_sql in (
-                        "CREATE INDEX IF NOT EXISTS ix_jobs_workplace_type ON jobs (workplace_type)",
                         "CREATE INDEX IF NOT EXISTS ix_jobs_external_requisition_id ON jobs (external_requisition_id)",
-                        "CREATE INDEX IF NOT EXISTS ix_jobs_recency_bucket ON jobs (recency_bucket)",
                     ):
                         await conn.execute(text(idx_sql))
                     await conn.execute(

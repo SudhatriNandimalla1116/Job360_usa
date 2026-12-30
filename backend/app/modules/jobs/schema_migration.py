@@ -25,9 +25,7 @@ NEW_JOB_COLUMNS: List[tuple[str, str]] = [
 ]
 
 NEW_JOB_INDEXES: List[str] = [
-    "CREATE INDEX IF NOT EXISTS ix_jobs_workplace_type ON jobs (workplace_type)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_external_requisition_id ON jobs (external_requisition_id)",
-    "CREATE INDEX IF NOT EXISTS ix_jobs_recency_bucket ON jobs (recency_bucket)",
 ]
 
 CREATE_JOB_SOURCE_REFS_SQL = """
