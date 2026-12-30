@@ -477,7 +477,21 @@ async def upsert_usa_jobs(
     pending_sources: List[JobSource] = []
     pending_jobs: List[Job] = []
     pending_source_refs: List[JobSourceRef] = []
-    seen_source_ref_keys: set[str] = set()
+    # Preload existing source-ref keys for this provider so re-syncs never insert duplicate rows
+    existing_ref_rows = (
+        await db.execute(
+            select(
+                JobSourceRef.job_id,
+                JobSourceRef.provider_name,
+                JobSourceRef.provider_job_id,
+                JobSourceRef.source_url,
+            ).where(func.lower(JobSourceRef.provider_name) == provider_label.lower())
+        )
+    ).all()
+    seen_source_ref_keys: set[str] = {
+        f"{r_jid}|{(r_pname or '').lower()}|{r_pjid or ''}|{canonicalize_application_url(r_surl or '')}"
+        for r_jid, r_pname, r_pjid, r_surl in existing_ref_rows
+    }
 
     def _get_company_cached(name: str, domain: str) -> Company:
         clean = (name or "Company").strip()[:255] or "Company"
@@ -737,13 +751,18 @@ async def upsert_usa_jobs(
 
         if matched_job is not None:
             seen_active_job_ids.add(str(matched_job.job_id))
-            matched_job.last_checked_at = now
-            matched_job.last_seen_at = now
+            prev_seen = getattr(matched_job, "last_seen_at", None) or getattr(matched_job, "last_checked_at", None)
+            if prev_seen is not None and getattr(prev_seen, "tzinfo", None) is not None:
+                prev_seen = prev_seen.astimezone(timezone.utc).replace(tzinfo=None)
+            touch_stale = (prev_seen is None) or ((now - prev_seen).total_seconds() >= 12 * 3600)
+            if touch_stale or int(matched_job.missing_checks or 0) > 0:
+                matched_job.last_checked_at = now
+                matched_job.last_seen_at = now
             if not getattr(matched_job, "first_seen_at", None):
                 matched_job.first_seen_at = matched_job.synced_at or now
             if not getattr(matched_job, "duplicate_group_id", None):
                 matched_job.duplicate_group_id = str(matched_job.job_id)
-            if not getattr(matched_job, "duplicate_match_reason", None) or match_confidence >= float(matched_job.duplicate_confidence or 0):
+            if not getattr(matched_job, "duplicate_match_reason", None) or match_confidence > float(matched_job.duplicate_confidence or 0):
                 matched_job.duplicate_confidence = match_confidence
                 matched_job.duplicate_match_reason = match_reason
             _record_source_ref(matched_job, source_url, prov_job_id, ext_req_id, match_reason, match_confidence)
@@ -787,6 +806,8 @@ async def upsert_usa_jobs(
                 matched_job.availability_status = "ACTIVE"
                 matched_job.closure_reason = None
                 matched_job.last_validated_at = now
+                matched_job.last_checked_at = now
+                matched_job.last_seen_at = now
                 matched_job.missing_checks = 0
                 reopened += 1
                 reopened_details.append(
@@ -799,7 +820,7 @@ async def upsert_usa_jobs(
                         "evidence": evidence_used,
                     }
                 )
-            else:
+            elif matched_job.missing_checks:
                 matched_job.missing_checks = 0
 
             existing_provider_norm = (matched_job.provider_name or "").strip().lower()
@@ -864,6 +885,8 @@ async def upsert_usa_jobs(
 
             if changed:
                 matched_job.last_updated_at = now
+                matched_job.last_checked_at = now
+                matched_job.last_seen_at = now
                 updated += 1
             else:
                 duplicates_skipped += 1

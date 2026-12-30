@@ -25,12 +25,8 @@ NEW_JOB_COLUMNS: List[tuple[str, str]] = [
 ]
 
 NEW_JOB_INDEXES: List[str] = [
-    "CREATE INDEX IF NOT EXISTS ix_jobs_first_seen_at ON jobs (first_seen_at)",
-    "CREATE INDEX IF NOT EXISTS ix_jobs_last_seen_at ON jobs (last_seen_at)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_workplace_type ON jobs (workplace_type)",
-    "CREATE INDEX IF NOT EXISTS ix_jobs_canonical_url ON jobs (canonical_url)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_external_requisition_id ON jobs (external_requisition_id)",
-    "CREATE INDEX IF NOT EXISTS ix_jobs_duplicate_group_id ON jobs (duplicate_group_id)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_recency_bucket ON jobs (recency_bucket)",
 ]
 
