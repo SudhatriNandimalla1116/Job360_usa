@@ -611,6 +611,59 @@ _LAST_EXPIRY_RUN: Optional[datetime] = None
 _MAX_CANDIDATE_SCAN = 100000
 
 
+_US_STATE_CODES = (
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
+    "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
+    "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
+    "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
+    "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
+)
+
+
+_US_STATE_NAMES = (
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
+    "connecticut", "delaware", "florida", "georgia", "hawaii", "idaho",
+    "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana",
+    "maine", "maryland", "massachusetts", "michigan", "minnesota",
+    "mississippi", "missouri", "montana", "nebraska", "nevada",
+    "new hampshire", "new jersey", "new mexico", "new york",
+    "north carolina", "north dakota", "ohio", "oklahoma", "oregon",
+    "pennsylvania", "rhode island", "south carolina", "south dakota",
+    "tennessee", "texas", "utah", "vermont", "virginia", "washington",
+    "west virginia", "wisconsin", "wyoming", "district of columbia",
+)
+
+_MAJOR_US_CITY_TOKENS = (
+    "new york city",
+    "san francisco",
+)
+
+
+def _usa_location_sql_clause():
+    """Shared SQL USA eligibility filter matching explicit USA tokens, US > hierarchy, full state names, US city/state codes, and unambiguous US metros."""
+    clauses = [
+        Job.location.ilike("%usa%"),
+        Job.location.ilike("%united states%"),
+        Job.location.ilike("%u.s.%"),
+        Job.location.ilike("%, us%"),
+        Job.location.ilike("%remote%us%"),
+        Job.location.ilike("us >%"),
+        Job.location.ilike("%; us >%"),
+        Job.source_platform.ilike("%usa%"),
+    ]
+    for city in _MAJOR_US_CITY_TOKENS:
+        clauses.append(Job.location.ilike(f"%{city}%"))
+    for state_name in _US_STATE_NAMES:
+        clauses.append(Job.location.ilike(f"%, {state_name}%"))
+        clauses.append(Job.location.ilike(f"%> {state_name}%"))
+    for code in _US_STATE_CODES:
+        clauses.append(Job.location.ilike(f"%, {code}"))
+        clauses.append(Job.location.ilike(f"%, {code};%"))
+        clauses.append(Job.location.ilike(f"%, {code},%"))
+        clauses.append(Job.location.ilike(f"%, {code} %"))
+    return or_(*clauses)
+
+
 class JobService:
     """Service layer for multi-portal & company career portal job aggregation."""
 
@@ -831,16 +884,7 @@ class JobService:
         else:
             stmt = stmt.where(Job.created_by_user_id.is_(None))
         if country == "us":
-            stmt = stmt.where(
-                or_(
-                    Job.location.ilike("%usa%"),
-                    Job.location.ilike("%united states%"),
-                    Job.location.ilike("%u.s.%"),
-                    Job.location.ilike("%, us%"),
-                    Job.location.ilike("%remote%us%"),
-                    Job.source_platform.ilike("%usa%"),
-                )
-            )
+            stmt = stmt.where(_usa_location_sql_clause())
         if remote is True:
             stmt = stmt.where(Job.is_remote.is_(True))
         if location and location.strip():
@@ -998,14 +1042,7 @@ class JobService:
                 Job.status == "ACTIVE",
                 Job.availability_status == "ACTIVE",
                 or_(Job.created_by_user_id.is_(None), Job.created_by_user_id == user.user_id),
-                or_(
-                    Job.location.ilike("%usa%"),
-                    Job.location.ilike("%united states%"),
-                    Job.location.ilike("%u.s.%"),
-                    Job.location.ilike("%, us%"),
-                    Job.location.ilike("%remote%us%"),
-                    Job.source_platform.ilike("%usa%"),
-                ),
+                _usa_location_sql_clause(),
             ]
             if remote is True:
                 base_where.append(Job.is_remote.is_(True))
