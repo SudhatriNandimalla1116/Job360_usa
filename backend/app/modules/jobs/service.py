@@ -891,6 +891,17 @@ class JobService:
             loc_terms = [part.strip() for part in re.split(r"[,/]", location) if part.strip()]
             if loc_terms:
                 stmt = stmt.where(or_(*[Job.location.ilike(f"%{term}%") for term in loc_terms]))
+        if query and query.strip():
+            tokens = [t.strip() for t in re.split(r"\s+", query.strip()) if len(t.strip()) >= 2]
+            for tok in tokens[:6]:
+                pat = f"%{tok}%"
+                stmt = stmt.where(
+                    or_(
+                        Job.title.ilike(pat),
+                        Job.company_name.ilike(pat),
+                        Job.description.ilike(pat),
+                    )
+                )
         stmt = stmt.order_by(Job.posted_at.desc()).limit(_MAX_CANDIDATE_SCAN)
         res = await db.execute(stmt)
         return res.all()
