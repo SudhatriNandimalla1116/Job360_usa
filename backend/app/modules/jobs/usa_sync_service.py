@@ -755,7 +755,7 @@ async def upsert_usa_jobs(
             prev_seen = getattr(matched_job, "last_seen_at", None) or getattr(matched_job, "last_checked_at", None)
             if prev_seen is not None and getattr(prev_seen, "tzinfo", None) is not None:
                 prev_seen = prev_seen.astimezone(timezone.utc).replace(tzinfo=None)
-            touch_stale = (prev_seen is None) or ((now - prev_seen).total_seconds() >= 12 * 3600)
+            touch_stale = (prev_seen is None) or ((now - prev_seen).total_seconds() >= 24 * 3600)
             if touch_stale or int(matched_job.missing_checks or 0) > 0:
                 matched_job.last_checked_at = now
                 matched_job.last_seen_at = now
