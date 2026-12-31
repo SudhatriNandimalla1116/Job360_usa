@@ -639,8 +639,24 @@ _MAJOR_US_CITY_TOKENS = (
 )
 
 
-def _usa_location_sql_clause():
-    """Shared SQL USA eligibility filter matching explicit USA tokens, US > hierarchy, full state names, US city/state codes, and unambiguous US metros."""
+_USA_PG_REGEX = (
+    r"(usa|united states|u\.s\.|, us|remote.*us|us.*remote|^us >|; us >|new york city|san francisco|"
+    r"(,|>) *("
+    + "|".join(_US_STATE_NAMES)
+    + r")|"
+    r", *("
+    + "|".join(_US_STATE_CODES)
+    + r")($|;|,| ))"
+)
+
+
+def _usa_location_sql_clause(dialect_name: str = ""):
+    """Shared SQL USA eligibility filter: 1 single POSIX regex (~*) on PostgreSQL, ILIKE fallback on SQLite."""
+    if dialect_name.startswith("postgres") or not dialect_name:
+        return or_(
+            Job.location.op("~*")(_USA_PG_REGEX),
+            Job.source_platform.ilike("%usa%"),
+        )
     clauses = [
         Job.location.ilike("%usa%"),
         Job.location.ilike("%united states%"),
@@ -884,7 +900,8 @@ class JobService:
         else:
             stmt = stmt.where(Job.created_by_user_id.is_(None))
         if country == "us":
-            stmt = stmt.where(_usa_location_sql_clause())
+            _dname = db.bind.dialect.name if db.bind is not None else ""
+            stmt = stmt.where(_usa_location_sql_clause(_dname))
         if remote is True:
             stmt = stmt.where(Job.is_remote.is_(True))
         if location and location.strip():
@@ -1053,7 +1070,7 @@ class JobService:
                 Job.status == "ACTIVE",
                 Job.availability_status == "ACTIVE",
                 or_(Job.created_by_user_id.is_(None), Job.created_by_user_id == user.user_id),
-                _usa_location_sql_clause(),
+                _usa_location_sql_clause(db.bind.dialect.name if db.bind is not None else ""),
             ]
             if remote is True:
                 base_where.append(Job.is_remote.is_(True))
